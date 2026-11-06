@@ -27,6 +27,9 @@ import { FinanceModule } from './modules/finance/finance.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { SuperAdminModule } from './modules/super-admin/super-admin.module';
 import { AiModule } from './modules/ai/ai.module';
+import { OnboardingModule } from './modules/onboarding/onboarding.module';
+import { PartnerTeachersModule } from './modules/partner-teachers/partner-teachers.module';
+import { GuardianRequestsModule } from './modules/guardian-requests/guardian-requests.module';
 
 @Module({
   imports: [
@@ -74,6 +77,9 @@ import { AiModule } from './modules/ai/ai.module';
     ReportsModule,
     SuperAdminModule,
     AiModule,
+    OnboardingModule,
+    PartnerTeachersModule,
+    GuardianRequestsModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: JwtAuthGuard },

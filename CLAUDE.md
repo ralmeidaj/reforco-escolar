@@ -339,6 +339,9 @@ O `eas.json` já resolve o ambiente pelo nome do profile (`preview`/`production`
 | 7 | Relatórios e Dashboards | `src/modules/reports/` (materialized view tenant_kpis, cron de refresh) |
 | 8 | Super Admin — Plataforma | `src/modules/super-admin/` |
 | 9 | IA Pedagógica | `src/modules/ai/` (panoramas, suggestions, correções de atividade por foto, cron, agrupamentos) |
+| — | Auto-cadastro de responsável | `src/modules/guardian-requests/` (solicitação pendente até aprovação do admin) |
+| — | Vídeos de onboarding | `src/modules/onboarding/` (lista global, gerenciada pelo super_admin) |
+| — | Professores parceiros | `src/modules/partner-teachers/` (diretório + repasse por aula) |
 
 ### Migrations existentes
 
@@ -367,6 +370,9 @@ O `eas.json` já resolve o ambiente pelo nome do profile (`preview`/`production`
 | `0021_user_profile_fields` | adiciona `birth_date`, `address`, `notes`, `payment_day` em `users` |
 | `0022_user_soft_delete` | adiciona `deleted_at` (nullable) em `users` — soft delete |
 | `0023_student_grades_subject_id` | adiciona `subject_id` (nullable, FK `subjects.id`) em `student_grades` — disciplina da nota passa a ser vinculada, não só texto livre |
+| `0024_onboarding_videos` | onboarding_videos (lista global, sem tenant_id — único caso assim no schema) |
+| `0025_partner_teachers` | partner_teachers, partner_teacher_subjects, partner_teacher_sessions (diretório + repasse por aula) |
+| `0026_guardian_requests` | guardian_requests, guardian_request_students (auto-cadastro de responsável, pendente até aprovação) |
 
 ## Specs do produto
 
@@ -522,6 +528,18 @@ O `eas.json` já resolve o ambiente pelo nome do profile (`preview`/`production`
 - **Exceção — corretor de atividades não tem fallback:** sem chave (própria ou global), `POST /ai/activity-corrections` retorna 400 em vez de um resultado vazio, porque não existe correção sem IA
 - **Corretor de atividades sempre usa `gpt-4o`** (não `gpt-4o-mini`, usado nas demais features do módulo) — leitura de letra manuscrita exige mais precisão que os prints de tela usados no restante do Spec 9
 - Panorama recalculado via cron `0 20 * * *` para todos os alunos com atividade no dia
+
+---
+
+### Auto-cadastro de responsável, vídeos de onboarding e professores parceiros
+
+**Auto-cadastro de responsável (módulo `guardian-requests`):** página pública `/register-guardian` — responsável busca o(s) aluno(s) por nome (`GET /guardian-requests/students?q=`, `@Public()`, mesmo padrão de busca por nome já usado no kiosk) e envia nome/e-mail/senha + alunos reivindicados (`POST /guardian-requests`, também `@Public()`). Isso cria só um registro `pending` em `guardian_requests` — **não cria `User` nem o vínculo `guardian_students` ainda**. O(s) `tenant_admin` são notificados in-app (`NotificationsService`). Aba "Solicitações" em `/admin/users` lista pendentes com os alunos reivindicados; `POST /guardian-requests/:id/approve` cria o `User` (`role: guardian`, `emailVerified: true`) + os vínculos `guardian_students` numa transação (`update` condicionado a `status='pending'` evita duas aprovações simultâneas da mesma solicitação); `POST /guardian-requests/:id/reject` marca como rejeitada com motivo opcional. Índice único parcial garante no máximo 1 solicitação pendente por e-mail/tenant, mas permite reenvio após rejeição. **Limitação conhecida:** nem aprovação nem rejeição notificam o responsável por e-mail (só a notificação in-app ao admin, na criação) — ele só sabe o resultado tentando logar.
+
+**Vídeos de onboarding (módulo `onboarding`):** lista única e global (sem `tenant_id` — única exceção ao row-level tenancy do resto do schema), gerenciada pelo `super_admin` em `/super-admin/onboarding-videos` (CRUD, `SuperAdminAuthGuard`). Tenant vê em `/admin/onboarding` ("Primeiros passos"), sem nenhum gate — é só um recurso disponível, não bloqueia nada. URLs de YouTube/Vimeo são normalizadas automaticamente para formato de embed ao salvar (`OnboardingService`), aceitando o link comum colado pelo super_admin.
+
+**Professores parceiros (módulo `partner-teachers`):** cadastro de diretório para professor externo dar aula remota — **sem `User`, sem login** (`tenant_admin` gerencia tudo em `/admin/partner-teachers`). Inclui repasse financeiro básico: `value_per_class` no cadastro do parceiro, lançamento manual de aula dada (`POST /partner-teachers/:id/sessions`, snapshot do valor no momento do lançamento — reajustar o valor do parceiro depois não muda lançamentos passados) e relatório mensal agregado (`GET /partner-teachers/report?year=&month=`). Deliberadamente **não** integrado a `sessions`/agenda/kiosk (professor parceiro não aparece na agenda real) — é só registro retroativo para saber quanto pagar no fim do mês. Link cruzado em `/admin/finance` para descoberta.
+
+**Fora de escopo (roadmap):** videoconferência embutida dentro da própria plataforma para as aulas remotas (hoje depende de ferramenta externa, como o link do Google Meet já gerado para sessões online).
 
 ---
 

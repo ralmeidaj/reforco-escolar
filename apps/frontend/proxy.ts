@@ -11,6 +11,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const PUBLIC_PATHS = [
   '/login',
   '/register',
+  '/register-guardian',
   '/forgot-password',
   '/reset-password',
   '/accept-invite',

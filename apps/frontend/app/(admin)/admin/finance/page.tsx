@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { api } from '@/app/lib/api';
 
 interface Plan { id: string; name: string; totalLessons: number; price: number; active: boolean; subject?: { name: string } | null }
@@ -99,6 +100,10 @@ export default function AdminFinancePage() {
           ))}
         </div>
       )}
+
+      <Link href="/admin/partner-teachers#relatorio" className="inline-block text-sm text-brand-600 hover:underline">
+        Ver repasse a professores parceiros →
+      </Link>
 
       <div className="flex gap-2">
         {(['plans', 'payments'] as const).map((t) => (

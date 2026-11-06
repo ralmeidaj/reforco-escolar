@@ -11,9 +11,10 @@ interface User {
 }
 interface Subject { id: string; name: string; color: string }
 
-type Tab = 'teachers' | 'students' | 'guardians';
+type Tab = 'teachers' | 'students' | 'guardians' | 'guardian-requests';
+type UserTab = 'teachers' | 'students' | 'guardians';
 
-const TAB_ROLES: Record<Tab, string> = {
+const TAB_ROLES: Record<UserTab, string> = {
   teachers: 'teacher',
   students: 'student',
   guardians: 'guardian',
@@ -23,9 +24,10 @@ const TAB_LABELS: Record<Tab, string> = {
   teachers: 'Professores',
   students: 'Alunos',
   guardians: 'Responsáveis',
+  'guardian-requests': 'Solicitações',
 };
 
-const TAB_INVITE_ROLE: Record<Tab, string> = {
+const TAB_INVITE_ROLE: Record<UserTab, string> = {
   teachers: 'teacher',
   students: 'student',
   guardians: 'guardian',
@@ -33,6 +35,10 @@ const TAB_INVITE_ROLE: Record<Tab, string> = {
 
 interface TeacherSubjectLink { id: string; subject: Subject }
 interface GuardianStudentLink { id: string; student: { id: string; name: string } }
+interface GuardianRequestRow {
+  id: string; name: string; email: string; status: string; createdAt: string;
+  students: { id: string; name: string }[];
+}
 
 export default function UsersPage() {
   const [tab, setTab] = useState<Tab>('teachers');
@@ -83,6 +89,21 @@ export default function UsersPage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
 
+  // Solicitações de auto-cadastro de responsável
+  const [guardianRequests, setGuardianRequests] = useState<GuardianRequestRow[]>([]);
+  const [pendingRequestsCount, setPendingRequestsCount] = useState(0);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [requestError, setRequestError] = useState('');
+  const [rejectModal, setRejectModal] = useState<GuardianRequestRow | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejecting, setRejecting] = useState(false);
+
+  function loadPendingCount() {
+    api.get<GuardianRequestRow[]>('/guardian-requests?status=pending').then(({ data }) => setPendingRequestsCount(data.length));
+  }
+
+  useEffect(() => { loadPendingCount(); }, []);
+
   async function loadTeacherSubjects(teachers: User[]) {
     const entries = await Promise.all(
       teachers.map((t) =>
@@ -106,6 +127,14 @@ export default function UsersPage() {
   }
 
   useEffect(() => {
+    if (tab === 'guardian-requests') {
+      setLoading(true);
+      api.get<GuardianRequestRow[]>('/guardian-requests?status=pending')
+        .then(({ data }) => setGuardianRequests(data))
+        .finally(() => setLoading(false));
+      return;
+    }
+
     setLoading(true);
     setLinkedMap({});
     setGuardianLinkedMap({});
@@ -125,6 +154,43 @@ export default function UsersPage() {
       })
       .finally(() => setLoading(false));
   }, [tab]);
+
+  function loadGuardianRequests() {
+    setLoading(true);
+    api.get<GuardianRequestRow[]>('/guardian-requests?status=pending')
+      .then(({ data }) => setGuardianRequests(data))
+      .finally(() => setLoading(false));
+    loadPendingCount();
+  }
+
+  async function approveRequest(id: string) {
+    setRequestError('');
+    setApprovingId(id);
+    try {
+      await api.post(`/guardian-requests/${id}/approve`);
+      loadGuardianRequests();
+    } catch (err: any) {
+      setRequestError(err.response?.data?.message ?? 'Erro ao aprovar solicitação');
+    } finally {
+      setApprovingId(null);
+    }
+  }
+
+  async function rejectRequest() {
+    if (!rejectModal) return;
+    setRejecting(true);
+    setRequestError('');
+    try {
+      await api.post(`/guardian-requests/${rejectModal.id}/reject`, { reason: rejectReason || undefined });
+      setRejectModal(null);
+      setRejectReason('');
+      loadGuardianRequests();
+    } catch (err: any) {
+      setRequestError(err.response?.data?.message ?? 'Erro ao rejeitar solicitação');
+    } finally {
+      setRejecting(false);
+    }
+  }
 
   async function handleLink() {
     if (!linkModal || !selectedSubject) return;
@@ -207,7 +273,7 @@ export default function UsersPage() {
     setInviteSuccess('');
     setInviting(true);
     try {
-      await api.post('/auth/invite', { email: inviteEmail, role: TAB_INVITE_ROLE[tab] });
+      await api.post('/auth/invite', { email: inviteEmail, role: TAB_INVITE_ROLE[tab as UserTab] });
       setInviteSuccess(`Convite enviado para ${inviteEmail}`);
       setInviteEmail('');
     } catch (err: any) {
@@ -236,7 +302,7 @@ export default function UsersPage() {
         name: registerForm.name,
         email: registerForm.email,
         password: registerForm.password,
-        role: TAB_INVITE_ROLE[tab],
+        role: TAB_INVITE_ROLE[tab as UserTab],
         birthDate: registerForm.birthDate || undefined,
         address: registerForm.address || undefined,
         ...(tab === 'students' ? { notes: registerForm.notes || undefined } : {}),
@@ -245,7 +311,7 @@ export default function UsersPage() {
       setRegisterModal(false);
       setRegisterForm({ name: '', email: '', password: '', birthDate: '', address: '', notes: '', paymentDay: '' });
       setLoading(true);
-      api.get<User[]>(`/auth/users?role=${TAB_ROLES[tab]}`).then(({ data }) => setUsers(data)).finally(() => setLoading(false));
+      api.get<User[]>(`/auth/users?role=${TAB_ROLES[tab as UserTab]}`).then(({ data }) => setUsers(data)).finally(() => setLoading(false));
     } catch (err: any) {
       const msg = Array.isArray(err.response?.data?.message)
         ? err.response.data.message.join(', ')
@@ -318,25 +384,27 @@ export default function UsersPage() {
           <h1 className="text-2xl font-bold text-gray-900">Usuários</h1>
           <p className="mt-1 text-sm text-gray-500">Professores, alunos e responsáveis</p>
         </div>
-        <div className="flex gap-2">
-          <button
-            onClick={() => { setRegisterModal(true); setRegisterError(''); }}
-            className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700"
-          >
-            + Cadastrar
-          </button>
-          <button
-            onClick={() => setInviteModal(true)}
-            className="rounded-lg border border-brand-300 px-4 py-2 text-sm font-medium text-brand-600 hover:bg-brand-50"
-          >
-            Convidar por e-mail
-          </button>
-        </div>
+        {tab !== 'guardian-requests' && (
+          <div className="flex gap-2">
+            <button
+              onClick={() => { setRegisterModal(true); setRegisterError(''); }}
+              className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700"
+            >
+              + Cadastrar
+            </button>
+            <button
+              onClick={() => setInviteModal(true)}
+              className="rounded-lg border border-brand-300 px-4 py-2 text-sm font-medium text-brand-600 hover:bg-brand-50"
+            >
+              Convidar por e-mail
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Tabs */}
       <div className="flex gap-1 rounded-xl bg-gray-100 p-1 w-fit">
-        {(['teachers', 'students', 'guardians'] as Tab[]).map((t) => (
+        {(['teachers', 'students', 'guardians', 'guardian-requests'] as Tab[]).map((t) => (
           <button
             key={t}
             onClick={() => setTab(t)}
@@ -347,11 +415,63 @@ export default function UsersPage() {
                 : 'text-gray-500 hover:text-gray-700',
             )}
           >
-            {TAB_LABELS[t]}
+            {TAB_LABELS[t]}{t === 'guardian-requests' && pendingRequestsCount > 0 ? ` (${pendingRequestsCount})` : ''}
           </button>
         ))}
       </div>
 
+      {requestError && tab === 'guardian-requests' && (
+        <div className="rounded-lg bg-red-50 px-4 py-2.5 text-sm text-red-600">{requestError}</div>
+      )}
+
+      {tab === 'guardian-requests' ? (
+        <div className="rounded-2xl bg-white shadow-sm">
+          {loading ? (
+            <div className="flex items-center justify-center p-12">
+              <Spinner size="lg" className="text-brand-600" />
+            </div>
+          ) : guardianRequests.length === 0 ? (
+            <div className="p-8 text-center">
+              <p className="text-sm text-gray-400">Nenhuma solicitação pendente.</p>
+            </div>
+          ) : (
+            <ul className="divide-y divide-gray-100">
+              {guardianRequests.map((r) => (
+                <li key={r.id} className="px-5 py-3">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium text-gray-900">{r.name}</p>
+                      <p className="text-xs text-gray-500">{r.email}</p>
+                      <div className="mt-1.5 flex flex-wrap gap-1">
+                        {r.students.map((s) => (
+                          <span key={s.id} className="inline-flex items-center rounded-full bg-brand-50 border border-brand-200 px-2 py-0.5 text-xs text-brand-700">
+                            {s.name}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        onClick={() => approveRequest(r.id)}
+                        disabled={approvingId === r.id}
+                        className="flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1 text-xs font-medium text-white hover:bg-brand-700 disabled:opacity-60"
+                      >
+                        {approvingId === r.id ? <><Spinner size="sm" className="text-white" /> Aprovando...</> : 'Aprovar'}
+                      </button>
+                      <button
+                        onClick={() => { setRejectModal(r); setRejectReason(''); }}
+                        className="rounded-lg border border-red-200 px-3 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
+                      >
+                        Rejeitar
+                      </button>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ) : (
       <div className="rounded-2xl bg-white shadow-sm">
         {loading ? (
           <div className="flex items-center justify-center p-12">
@@ -437,6 +557,7 @@ export default function UsersPage() {
           </ul>
         )}
       </div>
+      )}
 
       {/* Modal de cadastro direto */}
       {registerModal && (
@@ -820,6 +941,41 @@ export default function UsersPage() {
                 className="flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 {deleting ? <><Spinner size="sm" className="text-white" /> Excluindo...</> : 'Excluir'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de rejeição de solicitação */}
+      {rejectModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+            <h3 className="text-base font-semibold text-gray-900">Rejeitar solicitação — {rejectModal.name}</h3>
+            <p className="mt-2 text-sm text-gray-500">O responsável não terá acesso criado. Você pode informar um motivo (opcional).</p>
+            <textarea
+              rows={2}
+              disabled={rejecting}
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="Motivo (opcional)"
+              className="mt-3 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 disabled:opacity-60"
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectModal(null)}
+                disabled={rejecting}
+                className="rounded-lg px-4 py-2 text-sm text-gray-500 hover:bg-gray-100 disabled:opacity-60"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={rejectRequest}
+                disabled={rejecting}
+                className="flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-60 disabled:cursor-not-allowed"
+              >
+                {rejecting ? <><Spinner size="sm" className="text-white" /> Rejeitando...</> : 'Rejeitar'}
               </button>
             </div>
           </div>

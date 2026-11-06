@@ -54,6 +54,7 @@ export default function SuperAdminDashboard() {
           <nav className="flex gap-4">
             <button onClick={() => router.push('/super-admin/tenants')} className="cursor-pointer text-gray-600 hover:text-blue-600 text-sm font-medium transition">Reforços</button>
             <button onClick={() => router.push('/super-admin/plans')} className="cursor-pointer text-gray-600 hover:text-blue-600 text-sm font-medium transition">Planos</button>
+            <button onClick={() => router.push('/super-admin/onboarding-videos')} className="cursor-pointer text-gray-600 hover:text-blue-600 text-sm font-medium transition">Vídeos</button>
           </nav>
           <button onClick={handleLogout} className="cursor-pointer text-red-500 hover:text-red-700 text-sm font-medium transition">Sair</button>
         </div>

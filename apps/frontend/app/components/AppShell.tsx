@@ -12,7 +12,7 @@ import {
   LayoutDashboard, Users, BookOpen, GraduationCap, ClipboardList,
   Calendar, DoorOpen, Monitor, CheckSquare, Wallet, BarChart2, Settings,
   FileText, MessageCircle, TrendingUp, Brain, UserPlus, Award, Megaphone,
-  ClipboardCheck, History,
+  ClipboardCheck, History, PlayCircle, UserCog,
 } from 'lucide-react';
 
 interface Me { name: string; email: string; role: string }
@@ -21,11 +21,13 @@ interface NavItem { href?: string; label: string; external?: boolean; section?: 
 
 const adminNav: NavItem[] = [
   { href: '/admin',              label: 'Dashboard',     icon: LayoutDashboard },
+  { href: '/admin/onboarding',   label: 'Primeiros passos', icon: PlayCircle },
   { section: true,               label: 'Cadastros' },
   { href: '/admin/users',        label: 'Usuários',      icon: Users },
   { href: '/admin/subjects',     label: 'Disciplinas',   icon: BookOpen },
   { href: '/admin/groups',       label: 'Turmas',        icon: GraduationCap },
   { href: '/admin/enrollments',  label: 'Matrículas',    icon: UserPlus },
+  { href: '/admin/partner-teachers', label: 'Professores Parceiros', icon: UserCog },
   { href: '/admin/school-grades', label: 'Notas da escola', icon: Award },
   { href: '/admin/student-agenda', label: 'Agenda do Aluno', icon: History },
   { section: true,               label: 'Operacional' },

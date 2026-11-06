@@ -173,6 +173,11 @@ export default function LoginPage() {
           Cadastrar reforço
         </Link>
       </div>
+
+      <p className="text-center text-sm text-gray-500">
+        É responsável por um aluno?{' '}
+        <Link href="/register-guardian" className="text-brand-600 hover:underline">Cadastre-se aqui</Link>
+      </p>
     </form>
     </>
   );
