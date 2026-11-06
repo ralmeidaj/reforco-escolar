@@ -145,15 +145,36 @@ describe('School Task Captures & Student Grades E2E', () => {
   });
 
   describe('Student grades (notas da escola)', () => {
+    // Lançar nota exige subjectId de uma disciplina em que o aluno está matriculado
+    // (progress.service.ts valida contra student_enrollments) + unidade em '1'..'4'.
+    async function enrollInSubject(slug: string, token: string, studentId: string, name: string) {
+      const { body: subject } = await request(app.getHttpServer())
+        .post('/subjects')
+        .set('Authorization', `Bearer ${token}`)
+        .set('X-Tenant-Slug', slug)
+        .send({ name, color: '#10B981' })
+        .expect(201);
+
+      await request(app.getHttpServer())
+        .post('/enrollments')
+        .set('Authorization', `Bearer ${token}`)
+        .set('X-Tenant-Slug', slug)
+        .send({ studentId, subjectId: subject.id })
+        .expect(201);
+
+      return subject.id as string;
+    }
+
     it('professor registra nota e admin vê na lista', async () => {
       const slug = 'grades-basic';
       const { teacherToken, adminToken, studentId } = await setup(slug);
+      const subjectId = await enrollInSubject(slug, adminToken, studentId, 'Português');
 
       const { body: grade } = await request(app.getHttpServer())
         .post('/progress/grades')
         .set('Authorization', `Bearer ${teacherToken}`)
         .set('X-Tenant-Slug', slug)
-        .send({ studentId, subject: 'Português', unidade: '1ª Unidade', value: 9.5 })
+        .send({ studentId, subjectId, unidade: '1', value: 9.5 })
         .expect(201);
 
       expect(Number(grade.value)).toBe(9.5);
@@ -169,25 +190,27 @@ describe('School Task Captures & Student Grades E2E', () => {
 
     it('aluno não pode registrar nota (403)', async () => {
       const slug = 'grades-forbidden';
-      const { studentToken, studentId } = await setup(slug);
+      const { adminToken, studentToken, studentId } = await setup(slug);
+      const subjectId = await enrollInSubject(slug, adminToken, studentId, 'Português');
 
       await request(app.getHttpServer())
         .post('/progress/grades')
         .set('Authorization', `Bearer ${studentToken}`)
         .set('X-Tenant-Slug', slug)
-        .send({ studentId, subject: 'Português', unidade: '1ª Unidade', value: 9.5 })
+        .send({ studentId, subjectId, unidade: '1', value: 9.5 })
         .expect(403);
     });
 
     it('admin exclui nota', async () => {
       const slug = 'grades-delete';
       const { adminToken, studentId } = await setup(slug);
+      const subjectId = await enrollInSubject(slug, adminToken, studentId, 'Ciências');
 
       const { body: grade } = await request(app.getHttpServer())
         .post('/progress/grades')
         .set('Authorization', `Bearer ${adminToken}`)
         .set('X-Tenant-Slug', slug)
-        .send({ studentId, subject: 'Ciências', unidade: '2ª Unidade', value: 7 })
+        .send({ studentId, subjectId, unidade: '2', value: 7 })
         .expect(201);
 
       await request(app.getHttpServer())
@@ -206,7 +229,8 @@ describe('School Task Captures & Student Grades E2E', () => {
     });
 
     it('isolamento: tenant B não vê nota lançada para um aluno do tenant A', async () => {
-      const { teacherToken: teacherA, studentId: studentIdA } = await setup('grades-iso-a');
+      const { teacherToken: teacherA, adminToken: adminA, studentId: studentIdA } = await setup('grades-iso-a');
+      const subjectId = await enrollInSubject('grades-iso-a', adminA, studentIdA, 'Nota secreta');
 
       await request(app.getHttpServer())
         .post('/tenants')
@@ -220,7 +244,7 @@ describe('School Task Captures & Student Grades E2E', () => {
         .post('/progress/grades')
         .set('Authorization', `Bearer ${teacherA}`)
         .set('X-Tenant-Slug', 'grades-iso-a')
-        .send({ studentId: studentIdA, subject: 'Nota secreta', unidade: '1ª Unidade', value: 10 })
+        .send({ studentId: studentIdA, subjectId, unidade: '1', value: 10 })
         .expect(201);
 
       const { body: crossLookup } = await request(app.getHttpServer())
