@@ -16,6 +16,7 @@ interface Session {
   channel: 'presencial' | 'online';
   meetLink?: string;
   cancelReason?: string;
+  recurringGroupId?: string | null;
   teacher: User;
   student?: User | null;
   subject: Subject;
@@ -80,7 +81,7 @@ export default function SchedulePage() {
   const [formError, setFormError] = useState('');
   const [form, setForm] = useState({
     teacherId: '', studentId: '', subjectId: '', roomId: '',
-    scheduledAt: '', durationMinutes: 60, channel: 'presencial', meetLink: '',
+    scheduledAt: '', durationMinutes: 60, channel: 'presencial', meetLink: '', repeatUntil: '',
   });
 
   // Modal de status
@@ -88,6 +89,7 @@ export default function SchedulePage() {
   const [newStatus, setNewStatus] = useState('');
   const [cancelReason, setCancelReason] = useState('');
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [cancelingSeries, setCancelingSeries] = useState(false);
 
   const weekEnd = addDays(weekStart, 6);
 
@@ -137,14 +139,27 @@ export default function SchedulePage() {
         studentId: form.studentId || undefined,
         roomId: form.roomId || undefined,
         meetLink: form.meetLink || undefined,
+        repeatUntil: form.repeatUntil || undefined,
       });
       setShowForm(false);
-      setForm({ teacherId: '', studentId: '', subjectId: '', roomId: '', scheduledAt: '', durationMinutes: 60, channel: 'presencial', meetLink: '' });
+      setForm({ teacherId: '', studentId: '', subjectId: '', roomId: '', scheduledAt: '', durationMinutes: 60, channel: 'presencial', meetLink: '', repeatUntil: '' });
       await loadSessions();
     } catch (err: any) {
       setFormError(err.response?.data?.message ?? 'Erro ao agendar');
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleCancelSeries() {
+    if (!statusModal?.recurringGroupId) return;
+    setCancelingSeries(true);
+    try {
+      await api.delete(`/sessions/series/${statusModal.recurringGroupId}`);
+      setStatusModal(null);
+      await loadSessions();
+    } finally {
+      setCancelingSeries(false);
     }
   }
 
@@ -290,6 +305,11 @@ export default function SchedulePage() {
                 <input required type="datetime-local" value={form.scheduledAt} onChange={(e) => setForm(p => ({ ...p, scheduledAt: e.target.value }))} className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500" />
                 <input type="number" min={15} max={240} value={form.durationMinutes} onChange={(e) => setForm(p => ({ ...p, durationMinutes: Number(e.target.value) }))} className="w-20 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500" title="Duração (min)" />
               </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gray-500">Repetir toda semana até (opcional)</label>
+                <input type="date" value={form.repeatUntil} onChange={(e) => setForm(p => ({ ...p, repeatUntil: e.target.value }))} className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500" />
+                <p className="mt-1 text-xs text-gray-400">Cria uma aula por semana, no mesmo dia e horário, até essa data — sem precisar recriar toda semana.</p>
+              </div>
               <div className="flex gap-2">
                 <select value={form.channel} onChange={(e) => setForm(p => ({ ...p, channel: e.target.value }))} className="flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500">
                   <option value="presencial">Presencial</option>
@@ -356,6 +376,15 @@ export default function SchedulePage() {
                 value={cancelReason}
                 onChange={(e) => setCancelReason(e.target.value)}
               />
+            )}
+            {statusModal.recurringGroupId && (
+              <button
+                onClick={handleCancelSeries}
+                disabled={cancelingSeries}
+                className="mt-3 w-full rounded-lg border border-red-200 px-3 py-2 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-60"
+              >
+                {cancelingSeries ? <><Spinner size="sm" className="text-red-600" /> Cancelando...</> : 'Cancelar esta e as próximas da série'}
+              </button>
             )}
             <div className="mt-4 flex justify-end gap-2">
               <button onClick={() => setStatusModal(null)} className="rounded-lg px-4 py-2 text-sm text-gray-500 hover:bg-gray-100">Fechar</button>

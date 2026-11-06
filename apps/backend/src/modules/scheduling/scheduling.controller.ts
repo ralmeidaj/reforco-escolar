@@ -123,4 +123,14 @@ export class SchedulingController {
   removeSession(@Req() req: any, @Param('id') id: string) {
     return this.schedulingService.removeSession(req.tenant.id, id);
   }
+
+  @Delete('sessions/series/:recurringGroupId')
+  @Roles('tenant_admin')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Cancelar a partir de agora todas as sessões futuras de uma série recorrente (preserva as já ocorridas)' })
+  @ApiParam({ name: 'recurringGroupId', type: 'string' })
+  @ApiResponse({ status: 204 })
+  cancelSeries(@Req() req: any, @Param('recurringGroupId') recurringGroupId: string) {
+    return this.schedulingService.cancelSeries(req.tenant.id, recurringGroupId);
+  }
 }

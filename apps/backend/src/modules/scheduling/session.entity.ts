@@ -81,6 +81,11 @@ export class Session {
   @Column({ name: 'cancel_reason', type: 'varchar', nullable: true })
   cancelReason: string | null;
 
+  // Tag compartilhada entre as sessões geradas juntas por "repetir até" — sem FK,
+  // não referencia outra tabela, é só um agrupamento lógico pra cancelar a série depois.
+  @Column({ name: 'recurring_group_id', type: 'uuid', nullable: true })
+  recurringGroupId: string | null;
+
   @CreateDateColumn()
   createdAt: Date;
 

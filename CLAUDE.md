@@ -373,6 +373,7 @@ O `eas.json` já resolve o ambiente pelo nome do profile (`preview`/`production`
 | `0024_onboarding_videos` | onboarding_videos (lista global, sem tenant_id — único caso assim no schema) |
 | `0025_partner_teachers` | partner_teachers, partner_teacher_subjects, partner_teacher_sessions (diretório + repasse por aula) |
 | `0026_guardian_requests` | guardian_requests, guardian_request_students (auto-cadastro de responsável, pendente até aprovação) |
+| `0027_session_recurring_group_id` | adiciona `recurring_group_id` (nullable, sem FK) em `sessions` — agrupa sessões geradas de uma vez por "repetir até" |
 
 ## Specs do produto
 
@@ -416,6 +417,7 @@ O `eas.json` já resolve o ambiente pelo nome do profile (`preview`/`production`
 - Status da sessão: `agendada` → `confirmada` → `realizada` / `cancelada`
 - **Canal: presencial ou online.** Para online, o `meetLink` pode ser colado manualmente ou, se a conta única do Google estiver configurada (ver abaixo), é **gerado automaticamente** via Google Calendar API ao criar a sessão (`SchedulingService.createSession`) — se a geração falhar ou não estiver configurada, a sessão é salva normalmente com `meetLink: null` (nunca bloqueia o agendamento)
 - Vista de calendário semanal e mensal
+- **Aula recorrente:** `POST /sessions` aceita `repeatUntil` (data) opcional — gera de uma vez uma `Session` por semana (mesmo dia/horário da primeira) até essa data (cap de 60 semanas), todas marcadas com um `recurringGroupId` compartilhado (`sessions.recurring_group_id`, sem FK — só uma tag de agrupamento). Sem `repeatUntil`, o comportamento é o de sempre (uma sessão só). Canal online: o link do Meet é gerado **uma única vez** e reaproveitado em toda a série (mesma reunião recorrente, não uma sala nova por semana). **De propósito, sem cron** — a grade é gerada antecipadamente na criação, não materializada aos poucos; `DELETE /sessions/series/:recurringGroupId` cancela a partir de agora todas as sessões futuras da série (preserva as que já aconteceram). Tela `/admin/schedule`: campo opcional "Repetir toda semana até" no formulário de nova sessão; botão "Cancelar esta e as próximas da série" no modal de status quando a sessão pertence a um grupo
 - Cancelamento com motivo + notificação automática
 - CRUD de salas com capacidade máxima por tenant
 - **Múltiplos professores por sala:** tabela `room_assignments` (N:M) — cada sala pode ter vários professores, cada um com uma disciplina opcional. **No web, `room_assignments` só é populada via grade de horários** (`room_schedules`) — não existe mais UI de adicionar professor direto na sala

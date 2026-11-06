@@ -30,6 +30,7 @@ const makeSessionsRepo = () => ({
   create: jest.fn((dto: any) => dto),
   save: jest.fn(),
   remove: jest.fn(),
+  delete: jest.fn(),
   createQueryBuilder: jest.fn(() => makeQb()),
 });
 
@@ -112,7 +113,7 @@ describe('SchedulingService', () => {
       };
       const saved = { id: 'sess1', ...dto, tenantId: TENANT, status: 'agendada' };
       sessionsRepo.save.mockResolvedValue(saved);
-      const result = await service.createSession(TENANT, dto);
+      const result = await service.createSession(TENANT, dto) as Session;
       expect(result.id).toBe('sess1');
     });
 
@@ -132,7 +133,7 @@ describe('SchedulingService', () => {
       googleCalendar.createMeetEvent.mockResolvedValue('https://meet.google.com/abc-defg-hij');
       sessionsRepo.save.mockImplementation((v: any) => Promise.resolve(v));
 
-      const result = await service.createSession(TENANT, dto);
+      const result = await service.createSession(TENANT, dto) as Session;
 
       expect(googleCalendar.createMeetEvent).toHaveBeenCalledWith(
         expect.objectContaining({ durationMinutes: 60 }),
@@ -148,7 +149,7 @@ describe('SchedulingService', () => {
       };
       sessionsRepo.save.mockImplementation((v: any) => Promise.resolve(v));
 
-      const result = await service.createSession(TENANT, dto);
+      const result = await service.createSession(TENANT, dto) as Session;
 
       expect(googleCalendar.createMeetEvent).not.toHaveBeenCalled();
       expect(result.meetLink).toBe('https://meet.google.com/manual-link');
@@ -164,6 +165,76 @@ describe('SchedulingService', () => {
       await service.createSession(TENANT, dto);
 
       expect(googleCalendar.createMeetEvent).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('createSession com repeatUntil', () => {
+    it('gera uma sessão por semana até a data informada, com o mesmo recurringGroupId', async () => {
+      const dto = {
+        teacherId: 'u1', studentId: 'u2', subjectId: 's1',
+        scheduledAt: '2025-05-01T14:00:00.000Z', // quinta-feira
+        repeatUntil: '2025-05-15', // inclui mais duas quintas (08 e 15) — 3 ocorrências
+      };
+      sessionsRepo.save.mockImplementation((v: any) => Promise.resolve(v));
+
+      const result: any = await service.createSession(TENANT, dto);
+
+      expect(result.count).toBe(3);
+      expect(result.sessions).toHaveLength(3);
+      const groupIds = new Set(result.sessions.map((s: any) => s.recurringGroupId));
+      expect(groupIds.size).toBe(1);
+      expect(result.recurringGroupId).toBe([...groupIds][0]);
+      expect(result.sessions.map((s: any) => s.scheduledAt.toISOString())).toEqual([
+        '2025-05-01T14:00:00.000Z',
+        '2025-05-08T14:00:00.000Z',
+        '2025-05-15T14:00:00.000Z',
+      ]);
+    });
+
+    it('gera o meetLink uma única vez e reaproveita em todas as ocorrências online', async () => {
+      const dto = {
+        teacherId: 'u1', studentId: 'u2', subjectId: 's1',
+        scheduledAt: '2025-05-01T14:00:00.000Z',
+        repeatUntil: '2025-05-15',
+        channel: 'online',
+      };
+      googleCalendar.createMeetEvent.mockResolvedValue('https://meet.google.com/recorrente');
+      sessionsRepo.save.mockImplementation((v: any) => Promise.resolve(v));
+
+      const result: any = await service.createSession(TENANT, dto);
+
+      expect(googleCalendar.createMeetEvent).toHaveBeenCalledTimes(1);
+      expect(result.sessions.every((s: any) => s.meetLink === 'https://meet.google.com/recorrente')).toBe(true);
+    });
+
+    it('lança BadRequestException quando repeatUntil é anterior a scheduledAt', async () => {
+      const dto = {
+        teacherId: 'u1', studentId: 'u2', subjectId: 's1',
+        scheduledAt: '2025-05-15T14:00:00.000Z',
+        repeatUntil: '2025-05-01',
+      };
+      await expect(service.createSession(TENANT, dto)).rejects.toThrow(BadRequestException);
+    });
+
+    it('lança BadRequestException quando o intervalo excede o máximo de semanas', async () => {
+      const dto = {
+        teacherId: 'u1', studentId: 'u2', subjectId: 's1',
+        scheduledAt: '2025-01-01T14:00:00.000Z',
+        repeatUntil: '2027-01-01', // mais de 60 semanas à frente
+      };
+      await expect(service.createSession(TENANT, dto)).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('cancelSeries', () => {
+    it('remove só as sessões futuras do grupo', async () => {
+      sessionsRepo.delete.mockResolvedValue({ affected: 2 });
+
+      await service.cancelSeries(TENANT, 'group-1');
+
+      expect(sessionsRepo.delete).toHaveBeenCalledWith(
+        expect.objectContaining({ tenantId: TENANT, recurringGroupId: 'group-1' }),
+      );
     });
   });
 

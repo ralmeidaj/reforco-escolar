@@ -52,4 +52,9 @@ export class CreateSessionDto {
   @IsOptional()
   @IsUrl()
   meetLink?: string;
+
+  @ApiPropertyOptional({ description: 'Se informado, repete semanalmente (mesmo dia/horário de scheduledAt) até esta data' })
+  @IsOptional()
+  @IsDateString()
+  repeatUntil?: string;
 }

@@ -4,7 +4,8 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Between, IsNull } from 'typeorm';
+import { Repository, Between, IsNull, MoreThanOrEqual } from 'typeorm';
+import { randomUUID } from 'crypto';
 import { AvailabilitySlot } from './availability-slot.entity';
 import { Session, SessionChannel } from './session.entity';
 import { Room } from '../rooms/room.entity';
@@ -47,21 +48,83 @@ export class SchedulingService {
 
   // ── Sessions ──────────────────────────────────────────────────────────────
 
-  async createSession(tenantId: string, dto: CreateSessionDto) {
-    const scheduledAt = new Date(dto.scheduledAt);
-    if (isNaN(scheduledAt.getTime())) throw new BadRequestException('scheduledAt inválido');
+  private static readonly MAX_RECURRING_OCCURRENCES = 60;
 
+  // Monta (sem salvar) uma ocorrência: aloca sala e resolve o meetLink quando necessário.
+  // resolvedMeetLink: quando informado (mesmo null), é usado como está, sem tentar gerar
+  // um novo — usado na recorrência, onde o link já foi resolvido uma única vez pra série toda.
+  // Quando omitido (undefined), resolve aqui mesmo — caminho da sessão única, comportamento original.
+  private async buildOccurrence(
+    tenantId: string,
+    dto: CreateSessionDto,
+    scheduledAt: Date,
+    recurringGroupId: string | null,
+    resolvedMeetLink?: string | null,
+  ): Promise<Session> {
     let roomId = dto.roomId ?? null;
-
-    // Alocação automática de sala se não fornecida
     if (!roomId) {
       roomId = await this.allocateRoom(tenantId, scheduledAt);
     }
 
     const channel = (dto.channel ?? 'presencial') as SessionChannel;
-    let meetLink = dto.meetLink ?? null;
-    if (channel === 'online' && !meetLink) {
-      meetLink = await this.googleCalendar.createMeetEvent({
+    let meetLink: string | null;
+    if (resolvedMeetLink !== undefined) {
+      meetLink = resolvedMeetLink;
+    } else {
+      meetLink = dto.meetLink ?? null;
+      if (channel === 'online' && !meetLink) {
+        meetLink = await this.googleCalendar.createMeetEvent({
+          summary: 'Aula de reforço (online)',
+          description: `Professor: ${dto.teacherId}${dto.studentId ? ` · Aluno: ${dto.studentId}` : ' · A definir'}`,
+          startTime: scheduledAt,
+          durationMinutes: dto.durationMinutes ?? 60,
+        });
+      }
+    }
+
+    return this.sessionsRepo.create({
+      ...dto,
+      tenantId,
+      scheduledAt,
+      roomId,
+      channel,
+      meetLink,
+      recurringGroupId,
+    });
+  }
+
+  async createSession(tenantId: string, dto: CreateSessionDto) {
+    const scheduledAt = new Date(dto.scheduledAt);
+    if (isNaN(scheduledAt.getTime())) throw new BadRequestException('scheduledAt inválido');
+
+    if (!dto.repeatUntil) {
+      const session = await this.buildOccurrence(tenantId, dto, scheduledAt, null);
+      return this.sessionsRepo.save(session);
+    }
+
+    const repeatUntil = new Date(dto.repeatUntil);
+    if (isNaN(repeatUntil.getTime())) throw new BadRequestException('repeatUntil inválido');
+    // "Repetir até" é inclusivo do dia inteiro — sem isso, um repeatUntil só com data (sem
+    // hora) vira meia-noite UTC e excluiria a própria ocorrência daquele dia à tarde/noite.
+    repeatUntil.setUTCHours(23, 59, 59, 999);
+    if (repeatUntil < scheduledAt) throw new BadRequestException('repeatUntil deve ser igual ou posterior a scheduledAt');
+
+    const occurrenceDates: Date[] = [];
+    for (let d = new Date(scheduledAt); d <= repeatUntil; d = new Date(d.getTime() + 7 * 24 * 60 * 60 * 1000)) {
+      occurrenceDates.push(new Date(d));
+    }
+    if (occurrenceDates.length > SchedulingService.MAX_RECURRING_OCCURRENCES) {
+      throw new BadRequestException(`Intervalo de repetição muito longo — máximo ${SchedulingService.MAX_RECURRING_OCCURRENCES} semanas`);
+    }
+
+    const recurringGroupId = randomUUID();
+
+    // Link de Meet gerado uma única vez e reaproveitado em toda a série — é a mesma
+    // reunião recorrente, não uma nova sala virtual a cada semana.
+    const channel = (dto.channel ?? 'presencial') as SessionChannel;
+    let sharedMeetLink: string | null = dto.meetLink ?? null;
+    if (channel === 'online' && !sharedMeetLink) {
+      sharedMeetLink = await this.googleCalendar.createMeetEvent({
         summary: 'Aula de reforço (online)',
         description: `Professor: ${dto.teacherId}${dto.studentId ? ` · Aluno: ${dto.studentId}` : ' · A definir'}`,
         startTime: scheduledAt,
@@ -69,15 +132,15 @@ export class SchedulingService {
       });
     }
 
-    const session = this.sessionsRepo.create({
-      ...dto,
-      tenantId,
-      scheduledAt,
-      roomId,
-      channel,
-      meetLink,
-    });
-    return this.sessionsRepo.save(session);
+    const occurrences = await Promise.all(
+      occurrenceDates.map((date) => this.buildOccurrence(tenantId, dto, date, recurringGroupId, sharedMeetLink)),
+    );
+    const sessions = await this.sessionsRepo.save(occurrences);
+    return { recurringGroupId, count: sessions.length, sessions };
+  }
+
+  async cancelSeries(tenantId: string, recurringGroupId: string): Promise<void> {
+    await this.sessionsRepo.delete({ tenantId, recurringGroupId, scheduledAt: MoreThanOrEqual(new Date()) });
   }
 
   findSessions(tenantId: string, from?: string, to?: string, teacherId?: string, studentId?: string) {
