@@ -42,12 +42,12 @@ export class Session {
   @JoinColumn({ name: 'student_id' })
   student: User | null;
 
-  @Column({ name: 'subject_id' })
-  subjectId: string;
+  @Column({ name: 'subject_id', type: 'uuid', nullable: true })
+  subjectId: string | null;
 
-  @ManyToOne(() => Subject, { onDelete: 'CASCADE' })
+  @ManyToOne(() => Subject, { nullable: true, onDelete: 'SET NULL' })
   @JoinColumn({ name: 'subject_id' })
-  subject: Subject;
+  subject: Subject | null;
 
   @Column({ name: 'room_id', nullable: true, type: 'uuid' })
   roomId: string | null;

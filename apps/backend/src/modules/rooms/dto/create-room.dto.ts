@@ -1,4 +1,4 @@
-import { IsString, IsInt, IsOptional, IsUUID, Min, MaxLength } from 'class-validator';
+import { IsString, IsInt, IsOptional, IsUUID, IsArray, Min, MaxLength } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
 export class CreateRoomDto {
@@ -13,10 +13,11 @@ export class CreateRoomDto {
   @Min(1)
   capacity?: number;
 
-  @ApiPropertyOptional({ description: 'ID do grupo fixo alocado nesta sala' })
+  @ApiPropertyOptional({ description: 'Turmas vinculadas a esta sala (sala fica exclusiva dessas turmas no check-in)', type: [String] })
   @IsOptional()
-  @IsUUID()
-  fixedGroupId?: string;
+  @IsArray()
+  @IsUUID('4', { each: true })
+  groupIds?: string[];
 
   @ApiPropertyOptional({ description: 'Professor alocado nesta sala' })
   @IsOptional()

@@ -99,7 +99,7 @@ cd apps/mobile && eas build --platform ios      # gera IPA
 - Toda entidade deve ter campo `tenantId: string` com `@Column()` e index composto `[tenant_id, id]`
 
 ### Autenticação e tokens
-- Access token: JWT 15min, aceito via `Authorization: Bearer` **ou** cookie `access_token`
+- Access token: JWT 20min, aceito via `Authorization: Bearer` **ou** cookie `access_token`
 - Refresh token: 7 dias, armazenado como hash SHA-256 no banco (nunca plain text)
 - Token rotation: ao renovar, o token anterior é revogado
 - Tokens sensíveis ficam em cookies `HttpOnly` setados pelo backend
@@ -315,6 +315,12 @@ O `eas.json` já resolve o ambiente pelo nome do profile (`preview`/`production`
 ### Audit logs
 - Todas as ações de `tenant_admin` e `super_admin` devem ser gravadas em `audit_logs` com `timestamp`, `userId` e `tenantId`.
 
+### Backup do banco
+- Serviço `backup` em `docker-compose.prod.yml` (`infra/backup/Dockerfile` + `infra/backup/backup.sh`) — container próprio, roda em loop e dispara `pg_dump` **diariamente às 3h UTC**, compacta (`.sql.gz`) e envia para o Cloudflare R2 (mesma conta/bucket já usado para storage, variáveis `R2_*` do `.env`), em `backups/` dentro do bucket
+- Retenção: **30 dias** (`BACKUP_RETENTION_DAYS`, opcional, default `30`) — backups mais antigos são apagados do R2 automaticamente após cada envio
+- Restauração é **manual**: baixar o `.sql.gz` mais recente do R2 e rodar `gunzip -c arquivo.sql.gz | psql -h <host> -U <user> -d <db>` — sem rota/script de restore automatizado hoje
+- Como todo serviço novo do `docker-compose.prod.yml`, só entra em produção depois do deploy manual na VPS (`docker compose -f docker-compose.prod.yml up -d --build backup`)
+
 ---
 
 ## Convenções de código
@@ -374,6 +380,9 @@ O `eas.json` já resolve o ambiente pelo nome do profile (`preview`/`production`
 | `0025_partner_teachers` | partner_teachers, partner_teacher_subjects, partner_teacher_sessions (diretório + repasse por aula) |
 | `0026_guardian_requests` | guardian_requests, guardian_request_students (auto-cadastro de responsável, pendente até aprovação) |
 | `0027_session_recurring_group_id` | adiciona `recurring_group_id` (nullable, sem FK) em `sessions` — agrupa sessões geradas de uma vez por "repetir até" |
+| `0028_student_annual_reports` | student_annual_reports — relatório anual de desempenho do aluno (texto livre, histórico por ano) |
+| `0029_session_subject_nullable` | `sessions.subject_id` passa a aceitar `NULL` (corrige falha silenciosa de check-in quando o professor da sala não tem disciplina definida) |
+| `0030_room_groups` | room_groups — N:N sala↔turma (substitui `rooms.fixed_group_id`, mantida como legado); migra o valor único existente |
 
 ## Specs do produto
 
@@ -392,6 +401,8 @@ O `eas.json` já resolve o ambiente pelo nome do profile (`preview`/`production`
 - Rate limiting em todos os endpoints de auth
 - **Chave OpenAI própria por tenant:** `tenant_admin` configura a própria chave da OpenAI em `/admin/settings` (`GET/PUT/DELETE /tenants/me/openai-key`), armazenada criptografada (AES-256-GCM) em `tenants.openai_api_key_encrypted`. A chave nunca é retornada em texto claro — só `{hasKey, keyPreview}` (últimos 4 caracteres). **Se o tenant não configurar a própria chave, todas as features de IA (Spec 9) caem de volta pra `OPENAI_API_KEY` global do `.env`** — retrocompatível. Resolução centralizada em `OpenAiClientResolver` (`src/common/openai/`, `@Global()`), injetado por `AiService`/`TasksService` em vez de cada um instanciar o client OpenAI no próprio construtor
 - **Exclusão de usuário (soft delete):** `DELETE /auth/users/:id` (`tenant_admin`) marca `users.deleted_at` em vez de apagar a linha — preserva matrículas, pagamentos, mensagens e progresso pedagógico já vinculados ao usuário. Usuários com `deleted_at` preenchido somem de `listUsers` e não conseguem mais logar (`login`/`loginMobile` filtram `deletedAt: IsNull()`); refresh tokens ativos são revogados no momento da exclusão. Admin não pode excluir a própria conta (`400`). Sem rota de restauração hoje — reverter exige update manual no banco
+- **Cadastro de aluno sem e-mail:** `POST /auth/users` (`CreateUserDirectDto`) aceita `email` ausente **somente** quando `role: 'student'` — para qualquer outro role continua obrigatório (`400` se faltar). Sem e-mail informado, o backend gera um login interno único (`aluno-<hex>@sememail.<slug-do-tenant>.local`) e devolve na resposta; a tela `/admin/users` exibe um aviso com esse login pro admin anotar. Como login/esqueci-senha continuam baseados em e-mail, esse e-mail gerado **é** o identificador de login do aluno — não é cosmético
+- **Redefinir senha pelo admin:** `PATCH /auth/users/:id/password` (`tenant_admin`, body `{newPassword}`) troca a senha de qualquer usuário do tenant sem exigir a senha atual (diferente do self-service em `PATCH /auth/profile`) e revoga os refresh tokens ativos dele. Existe principalmente para alunos com e-mail gerado (acima), que não recebem e-mail de "esqueci minha senha"
 
 ---
 
@@ -403,7 +414,7 @@ O `eas.json` já resolve o ambiente pelo nome do profile (`preview`/`production`
 - Criação de turmas / níveis
 - Vínculo professor ↔ disciplina
 - Matrícula de aluno em disciplinas
-- Vínculo responsável ↔ aluno (N:N)
+- Vínculo responsável ↔ aluno (N:N) — já era N:N no schema desde o início (`guardian_students`, chave única `tenant+guardian+student`); um aluno sempre pôde ter mais de um responsável. **Visibilidade reversa para o admin:** `GET /guardian-students/by-student/:studentId` (`tenant_admin`) lista os responsáveis vinculados a um aluno — complementa a visão já existente que só ia de responsável → alunos dele. Exibido em `/admin/users`, no modal de editar um aluno (seção "Responsáveis vinculados", somente leitura)
 - Dashboard por role com KPIs básicos
 
 ---
@@ -421,12 +432,13 @@ O `eas.json` já resolve o ambiente pelo nome do profile (`preview`/`production`
 - Cancelamento com motivo + notificação automática
 - CRUD de salas com capacidade máxima por tenant
 - **Múltiplos professores por sala:** tabela `room_assignments` (N:M) — cada sala pode ter vários professores, cada um com uma disciplina opcional. **No web, `room_assignments` só é populada via grade de horários** (`room_schedules`) — não existe mais UI de adicionar professor direto na sala
-- **Balanceamento automático de check-in:** ao aluno entrar na sala, o sistema distribui para o professor com menos alunos ativos; se houver sessão pré-agendada "A definir" (sem aluno) compatível (±90 min / +30 min), ela é reaproveitada em vez de criar uma nova
+- **Balanceamento automático de check-in:** ao aluno entrar na sala, o sistema distribui para o professor com menos alunos ativos; se houver sessão pré-agendada "A definir" (sem aluno) compatível (±90 min / +30 min), ela é reaproveitada em vez de criar uma nova. `sessions.subject_id` é nullable — vínculo professor↔sala sem disciplina definida (disciplina é opcional em `room_assignments`) não impede mais a criação da sessão/presença; falha nesse fluxo assíncrono é logada (`RoomsService`), nunca mais engolida em silêncio
 - **Troca de professor (só admin):** `PATCH /rooms/checkins/:id/reassign` permite ao admin realocar um aluno para outro professor da mesma sala como exceção
 - **Encerrar check-in manualmente (só admin):** `DELETE /rooms/checkins/:checkinId` força o checkout de um aluno (botão "Encerrar" na lista de ocupação) — corrige check-in que ficou "presente" indevidamente
 - **Checkout automático ao fim do turno:** cron às 12h, 18h e 00h encerra todos os check-ins ainda abertos (`checkoutAt IS NULL`), evitando aluno marcado como presente depois que o turno já terminou
 - Turmas fixas (ex.: 5º ano, infantil) têm `room_id` fixo e não participam da alocação automática
-- **Grade de horários semanal por sala:** tabela `room_schedules` (dia da semana × turno → disciplina + professores); configurada via `GET/POST/DELETE /rooms/:id/schedules`; professores exibidos no formulário são filtrados pela disciplina selecionada (`GET /teacher-subjects?subjectId=`)
+- **Mais de uma turma por sala:** `room_groups` (N:N sala↔turma) substitui o antigo `rooms.fixed_group_id` (coluna mantida como legado, migrada automaticamente, não lida mais pelo código novo). `POST/PATCH /rooms` aceitam `groupIds: string[]`. Quando uma sala tem turma(s) vinculada(s), o check-in (`RoomsService.checkin`, usado por aluno/kiosk/admin) só aceita alunos matriculados (`student_enrollments.group_id`) numa dessas turmas — `400` caso contrário. Sala sem turma vinculada continua sem restrição
+- **Grade de horários semanal por sala:** tabela `room_schedules` (dia da semana × turno → disciplina + professores); configurada via `GET/POST/DELETE /rooms/:id/schedules`; professores exibidos no formulário são filtrados pela disciplina selecionada (`GET /teacher-subjects?subjectId=`). `POST` aceita `daysOfWeek: number[]` (não só um dia) — mesma disciplina/professores aplicados a vários dias de uma vez; tela `/admin/rooms` mostra checkboxes de dia dentro da edição da célula
 - **Kiosk com filtro por turno:** exibe somente salas com horário cadastrado para o turno atual (Manhã 06-12h, Tarde 12-18h, Noite 18-24h); sem horário configurado para o turno, kiosk exibe "Nenhuma sala disponível"; resolve tenant via `?tenant=slug` ou localStorage
 - Admin visualiza ocupação em tempo real por sala ("Alunos no reforço agora"); kiosk permite check-in pelo aluno sem autenticação via busca por nome
 - **Saída pelo kiosk (self-service):** botão "Sair do reforço" no kiosk (`KioskController`, `@Public()`) busca alunos com check-in ativo por nome (`GET /kiosk/checked-in?q=`, mostra nome + sala) e confirma a saída (`POST /kiosk/checkout`, reaproveita `RoomsService.checkout`). Distinto do botão "Encerrar" do admin em `/admin/rooms` (`DELETE /rooms/checkins/:checkinId`, autenticado) — o kiosk é o fluxo do próprio aluno na escola, sem login. Por decisão de privacidade, o kiosk **não** expõe a lista nominal de quem está em cada sala (isso continua restrito ao admin/professor autenticado) — só contadores agregados de ocupação
@@ -456,9 +468,10 @@ O `eas.json` já resolve o ambiente pelo nome do profile (`preview`/`production`
 - **Tarefas com prazo:** campo `due_date` em `tasks`; sistema monitora e dispara lembretes antes do vencimento para aluno e professor
 - Tarefas do tipo `trabalho`, `eureka` e `trilha` além do tipo padrão
 - **Captura de tarefa da escola regular (IA):** aluno fotografa o print da tela do app/portal da escola regular; `POST /tasks/school-captures/extract` salva a imagem e, se `OPENAI_API_KEY` estiver configurada, usa visão multimodal (`gpt-4o-mini` + `image_url`) para sugerir disciplina/título/descrição/prazo — sem a chave, retorna só a imagem sem sugestão. **O aluno revisa e edita os campos em tela antes de confirmar** (`POST /tasks/school-captures/confirm`); só aí o registro é salvo em `school_task_captures` (tabela própria, não em `tasks` — sem vínculo obrigatório de professor). Visível para o professor de reforço numa seção dedicada (`GET /tasks/school-captures`, tenant-wide)
-- **Notas da escola regular:** professor ou `tenant_admin` registra manualmente (sem foto/IA) a nota que o aluno tirou na escola regular — **disciplina restrita às matérias em que o aluno está matriculado no reforço** (`subjectId`, validado contra `student_enrollments`; sem matrícula na disciplina, `400`) + **unidade fixa em 4 opções** (`'1'|'2'|'3'|'4'`, exatamente 4 bimestres) + valor numérico `0-10` (`student_grades`, módulo `progress`; migration `0023` adiciona `subject_id` como FK — o campo `subject` (texto) é mantido como snapshot do nome no momento do lançamento, mesmo que a disciplina seja renomeada depois). Média 6 é só indicador visual (badge verde/vermelho), não bloqueia o lançamento de nota diferente. Distinto de qualquer avaliação de atividade do próprio reforço (que hoje não tem nota numérica, só o nível qualitativo de `student_progress`). Telas web em `/teacher/school-grades` e `/admin/school-grades` (disciplina via `<select>`, não mais texto livre) — aluno não registra, só professor/admin
+- **Notas da escola regular:** professor ou `tenant_admin` registra manualmente (sem foto/IA) a nota que o aluno tirou na escola regular — **disciplina restrita às matérias em que o aluno está matriculado no reforço** (`subjectId`, validado contra `student_enrollments`; sem matrícula na disciplina, `400`) + **unidade fixa em 4 opções** (`'1'|'2'|'3'|'4'`, exatamente 4 bimestres) + valor numérico `0-10` (`student_grades`, módulo `progress`; migration `0023` adiciona `subject_id` como FK — o campo `subject` (texto) é mantido como snapshot do nome no momento do lançamento, mesmo que a disciplina seja renomeada depois). Média 6 é só indicador visual (badge verde/vermelho), não bloqueia o lançamento de nota diferente. Distinto de qualquer avaliação de atividade do próprio reforço (que hoje não tem nota numérica, só o nível qualitativo de `student_progress`). Telas web em `/teacher/school-grades` e `/admin/school-grades` (disciplina via `<select>`, não mais texto livre). **Aluno e responsável também podem lançar** (`POST /progress/grades` aceita `teacher`/`tenant_admin`/`student`/`guardian`) — entra direto, sem confirmação do professor; aluno só lança a própria nota (`studentId` do body é ignorado e forçado para o próprio usuário); responsável só lança nota de aluno vinculado a ele (`guardian_students`), senão `403`. Seção "Notas da escola" embutida em `/student/progress` (Minha Evolução) e em `/guardian/progress` (Evolução) — sem tela própria nova, reaproveita a mesma UI de adicionar/listar das telas de professor/admin
 - **Relatório de presença:** `GET /attendances/report` (`tenant_admin`) filtra por período (`from`/`to`) e sala (`roomId` opcional), retornando presença com sessão/sala/disciplina/professor já populados. Tela `/admin/attendance-report`, com KPIs de presentes/ausentes/justificados do período
 - **Agenda do aluno:** registro diário do que foi trabalhado com o aluno, de todos os professores — reaproveita `session_notes` (cada sessão já é uma ocorrência datada) em vez de criar entidade nova. `GET /session-notes/student/:studentId` agrega o histórico por aluno (mais recente primeiro, com disciplina e professor de cada entrada); lançar uma entrada nova ainda exige escolher a sessão via `POST /session-notes` existente. Visível e editável por professor e admin, telas em `/teacher/student-agenda` e `/admin/student-agenda`
+- **Relatório anual de desempenho:** texto livre sobre o aluno como um todo (não por disciplina), escrito por `tenant_admin` **ou** `teacher` (`student_annual_reports`, módulo `progress`). Cada envio é um registro novo e imutável, marcado com o ano (`year`) e o autor — não edita um texto existente, é um histórico (pode haver mais de um registro no mesmo ano). Telas de lançamento em `/admin/annual-reports` e `/teacher/annual-reports` (mesmo padrão de duas telas idênticas usado em "Notas da escola"), com exclusão disponível para correção (`DELETE /progress/annual-reports/:id`). Visível ao responsável **dentro da tela de Evolução já existente** (`/guardian/progress`, acima do nível por disciplina) — não é uma tela nova para o responsável
 
 ---
 

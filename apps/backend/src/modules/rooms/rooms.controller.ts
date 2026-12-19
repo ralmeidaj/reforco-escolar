@@ -190,9 +190,9 @@ export class RoomsController {
 
   @Post(':id/schedules')
   @Roles('tenant_admin')
-  @ApiOperation({ summary: 'Criar/atualizar slot da grade (dia + turno)' })
+  @ApiOperation({ summary: 'Criar/atualizar slot(s) da grade (um ou mais dias + turno, mesma disciplina/professores)' })
   @ApiParam({ name: 'id', type: 'string' })
-  @ApiResponse({ status: 201 })
+  @ApiResponse({ status: 201, description: 'Lista dos slots criados/atualizados, um por dia informado' })
   upsertSchedule(@Req() req: any, @Param('id') id: string, @Body() dto: UpsertRoomScheduleDto) {
     return this.roomsService.upsertSchedule(req.tenant.id, id, dto);
   }

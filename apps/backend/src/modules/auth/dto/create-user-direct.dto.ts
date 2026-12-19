@@ -7,9 +7,10 @@ export class CreateUserDirectDto {
   @MinLength(2)
   name: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional({ description: 'Obrigatório para todos os roles, exceto aluno — se o aluno não tiver e-mail, deixe em branco e um login interno será gerado' })
+  @IsOptional()
   @IsEmail()
-  email: string;
+  email?: string;
 
   @ApiProperty({ enum: ['student', 'teacher', 'guardian'] })
   @IsEnum(['student', 'teacher', 'guardian'])

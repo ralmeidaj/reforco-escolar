@@ -35,6 +35,7 @@ const TAB_INVITE_ROLE: Record<UserTab, string> = {
 
 interface TeacherSubjectLink { id: string; subject: Subject }
 interface GuardianStudentLink { id: string; student: { id: string; name: string } }
+interface StudentGuardianLink { id: string; guardian: { id: string; name: string; email: string } }
 interface GuardianRequestRow {
   id: string; name: string; email: string; status: string; createdAt: string;
   students: { id: string; name: string }[];
@@ -77,12 +78,22 @@ export default function UsersPage() {
   });
   const [registering, setRegistering] = useState(false);
   const [registerError, setRegisterError] = useState('');
+  const [generatedLoginNotice, setGeneratedLoginNotice] = useState('');
 
   // Modal de edição
   const [editUser, setEditUser] = useState<User | null>(null);
   const [editForm, setEditForm] = useState({ name: '', birthDate: '', address: '', notes: '', paymentDay: '' });
   const [editing, setEditing] = useState(false);
   const [editError, setEditError] = useState('');
+  const [editUserGuardians, setEditUserGuardians] = useState<StudentGuardianLink[]>([]);
+  const [loadingEditUserGuardians, setLoadingEditUserGuardians] = useState(false);
+
+  // Modal de redefinir senha (admin)
+  const [passwordModal, setPasswordModal] = useState<User | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [passwordError, setPasswordError] = useState('');
+  const [passwordSuccess, setPasswordSuccess] = useState(false);
 
   // Modal de exclusão
   const [deleteModal, setDeleteModal] = useState<User | null>(null);
@@ -298,9 +309,9 @@ export default function UsersPage() {
     setRegisterError('');
     setRegistering(true);
     try {
-      await api.post('/auth/users', {
+      const { data } = await api.post<User>('/auth/users', {
         name: registerForm.name,
-        email: registerForm.email,
+        email: registerForm.email || undefined,
         password: registerForm.password,
         role: TAB_INVITE_ROLE[tab as UserTab],
         birthDate: registerForm.birthDate || undefined,
@@ -309,6 +320,9 @@ export default function UsersPage() {
         ...(tab === 'guardians' && registerForm.paymentDay ? { paymentDay: Number(registerForm.paymentDay) } : {}),
       });
       setRegisterModal(false);
+      if (tab === 'students' && !registerForm.email) {
+        setGeneratedLoginNotice(data.email);
+      }
       setRegisterForm({ name: '', email: '', password: '', birthDate: '', address: '', notes: '', paymentDay: '' });
       setLoading(true);
       api.get<User[]>(`/auth/users?role=${TAB_ROLES[tab as UserTab]}`).then(({ data }) => setUsers(data)).finally(() => setLoading(false));
@@ -332,6 +346,13 @@ export default function UsersPage() {
       paymentDay: u.paymentDay != null ? String(u.paymentDay) : '',
     });
     setEditError('');
+    setEditUserGuardians([]);
+    if (u.role === 'student') {
+      setLoadingEditUserGuardians(true);
+      api.get<StudentGuardianLink[]>(`/guardian-students/by-student/${u.id}`)
+        .then(({ data }) => setEditUserGuardians(data))
+        .finally(() => setLoadingEditUserGuardians(false));
+    }
   }
 
   async function handleUpdateUser(e: React.FormEvent) {
@@ -357,6 +378,31 @@ export default function UsersPage() {
     } finally {
       setEditing(false);
     }
+  }
+
+  async function handleResetPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!passwordModal) return;
+    setPasswordError('');
+    setResettingPassword(true);
+    try {
+      await api.patch(`/auth/users/${passwordModal.id}/password`, { newPassword });
+      setPasswordSuccess(true);
+    } catch (err: any) {
+      const msg = Array.isArray(err.response?.data?.message)
+        ? err.response.data.message.join(', ')
+        : (err.response?.data?.message ?? 'Erro ao redefinir senha');
+      setPasswordError(msg);
+    } finally {
+      setResettingPassword(false);
+    }
+  }
+
+  function closePasswordModal() {
+    setPasswordModal(null);
+    setNewPassword('');
+    setPasswordError('');
+    setPasswordSuccess(false);
   }
 
   async function handleDeleteUser() {
@@ -545,6 +591,12 @@ export default function UsersPage() {
                       Editar
                     </button>
                     <button
+                      onClick={() => setPasswordModal(u)}
+                      className="rounded-lg border border-gray-200 px-3 py-1 text-xs font-medium text-gray-600 hover:bg-gray-50"
+                    >
+                      Redefinir senha
+                    </button>
+                    <button
                       onClick={() => { setDeleteModal(u); setDeleteError(''); }}
                       className="rounded-lg border border-red-200 px-3 py-1 text-xs font-medium text-red-600 hover:bg-red-50"
                     >
@@ -583,11 +635,11 @@ export default function UsersPage() {
               />
               <input
                 type="email"
-                required
+                required={tab !== 'students'}
                 disabled={registering}
                 value={registerForm.email}
                 onChange={(e) => setRegisterForm((p) => ({ ...p, email: e.target.value }))}
-                placeholder="E-mail"
+                placeholder={tab === 'students' ? 'E-mail (deixe em branco se o aluno não tiver)' : 'E-mail'}
                 className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 disabled:opacity-60"
               />
               <input
@@ -664,6 +716,29 @@ export default function UsersPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Aviso de login gerado automaticamente (aluno sem e-mail) */}
+      {generatedLoginNotice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+            <h3 className="text-base font-semibold text-gray-900">Aluno cadastrado sem e-mail</h3>
+            <p className="mt-2 text-sm text-gray-500">
+              Como o aluno não tem e-mail próprio, foi gerado um login interno. Anote e repasse à família se o aluno for acessar o sistema:
+            </p>
+            <p className="mt-3 rounded-lg bg-gray-50 px-3 py-2 text-sm font-mono text-gray-800 break-all">
+              {generatedLoginNotice}
+            </p>
+            <div className="mt-4 flex justify-end">
+              <button
+                onClick={() => setGeneratedLoginNotice('')}
+                className="rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700"
+              >
+                Entendi
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -835,6 +910,24 @@ export default function UsersPage() {
           <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
             <h3 className="text-base font-semibold text-gray-900">Editar {editUser.name}</h3>
             <p className="mt-1 text-sm text-gray-500">{editUser.email}</p>
+            {editUser.role === 'student' && (
+              <div className="mt-3">
+                <p className="text-xs font-medium text-gray-500">Responsáveis vinculados</p>
+                {loadingEditUserGuardians ? (
+                  <p className="mt-1 text-xs text-gray-400">Carregando...</p>
+                ) : editUserGuardians.length === 0 ? (
+                  <p className="mt-1 text-xs text-gray-400">Nenhum responsável vinculado ainda.</p>
+                ) : (
+                  <ul className="mt-1.5 flex flex-wrap gap-1">
+                    {editUserGuardians.map((l) => (
+                      <li key={l.id} className="rounded-full bg-brand-50 border border-brand-200 px-2 py-0.5 text-xs text-brand-700">
+                        {l.guardian.name}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
             <form onSubmit={handleUpdateUser} className="mt-4 space-y-3">
               {editError && (
                 <div className="rounded-lg bg-red-50 p-3 text-sm text-red-600">{editError}</div>
@@ -911,6 +1004,63 @@ export default function UsersPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de redefinir senha */}
+      {passwordModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+            <h3 className="text-base font-semibold text-gray-900">Redefinir senha — {passwordModal.name}</h3>
+            <p className="mt-1 text-sm text-gray-500">
+              A nova senha vale imediatamente e todas as sessões ativas deste usuário são encerradas.
+            </p>
+            {passwordSuccess ? (
+              <div className="mt-4 rounded-lg bg-green-50 p-3 text-sm text-green-700">Senha redefinida com sucesso.</div>
+            ) : (
+              <form onSubmit={handleResetPassword} className="mt-4 space-y-3">
+                {passwordError && (
+                  <div className="rounded-lg bg-red-50 p-3 text-sm text-red-600">{passwordError}</div>
+                )}
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  disabled={resettingPassword}
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Nova senha (mín. 6 caracteres)"
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 disabled:opacity-60"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={closePasswordModal}
+                    className="rounded-lg px-4 py-2 text-sm text-gray-500 hover:bg-gray-100"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={resettingPassword}
+                    className="flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    {resettingPassword ? <><Spinner size="sm" className="text-white" /> Salvando...</> : 'Redefinir'}
+                  </button>
+                </div>
+              </form>
+            )}
+            {passwordSuccess && (
+              <div className="mt-4 flex justify-end">
+                <button
+                  onClick={closePasswordModal}
+                  className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200"
+                >
+                  Fechar
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

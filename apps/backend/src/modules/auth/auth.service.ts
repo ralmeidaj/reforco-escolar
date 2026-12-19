@@ -49,14 +49,23 @@ export class AuthService {
   }
 
   async createUserDirect(tenantId: string, dto: CreateUserDirectDto) {
-    const exists = await this.usersRepo.findOne({ where: { tenantId, email: dto.email } });
+    let email = dto.email;
+    if (!email) {
+      if (dto.role !== 'student') {
+        throw new BadRequestException('E-mail é obrigatório para este tipo de usuário');
+      }
+      const tenant = await this.tenantsRepo.findOne({ where: { id: tenantId } });
+      email = `aluno-${crypto.randomBytes(4).toString('hex')}@sememail.${tenant?.slug ?? tenantId}.local`;
+    }
+
+    const exists = await this.usersRepo.findOne({ where: { tenantId, email } });
     if (exists) throw new ConflictException('E-mail já cadastrado nesta escola');
 
     const passwordHash = await bcrypt.hash(dto.password, 10);
     const user = this.usersRepo.create({
       tenantId,
       name: dto.name,
-      email: dto.email,
+      email,
       role: dto.role as UserRole,
       passwordHash,
       emailVerified: true,
@@ -87,6 +96,15 @@ export class AuthService {
       id: saved.id, name: saved.name, email: saved.email, role: saved.role,
       birthDate: saved.birthDate, address: saved.address, notes: saved.notes, paymentDay: saved.paymentDay,
     };
+  }
+
+  async adminSetPassword(tenantId: string, userId: string, newPassword: string) {
+    const user = await this.usersRepo.findOne({ where: { tenantId, id: userId } });
+    if (!user) throw new UnauthorizedException();
+
+    user.passwordHash = await bcrypt.hash(newPassword, 10);
+    await this.usersRepo.save(user);
+    await this.refreshTokensRepo.update({ userId, revoked: false }, { revoked: true });
   }
 
   async signup(tenantId: string, dto: SignupDto) {
@@ -320,7 +338,7 @@ export class AuthService {
 
   private async generateTokens(user: User) {
     const payload = { sub: user.id, email: user.email, role: user.role, tenantId: user.tenantId };
-    const accessToken = this.jwtService.sign(payload, { expiresIn: '15m' });
+    const accessToken = this.jwtService.sign(payload, { expiresIn: '20m' });
 
     const rawRefresh = crypto.randomBytes(40).toString('hex');
     const tokenHash = crypto.createHash('sha256').update(rawRefresh).digest('hex');

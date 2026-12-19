@@ -186,4 +186,13 @@ export class SubjectsController {
   findMyStudents(@Req() req: any) {
     return this.service.findGuardianStudents(req.tenant.id, req.user.sub);
   }
+
+  @Get('guardian-students/by-student/:studentId')
+  @Roles('tenant_admin')
+  @ApiOperation({ summary: 'Listar responsáveis vinculados a um aluno' })
+  @ApiParam({ name: 'studentId', type: 'string' })
+  @ApiResponse({ status: 200 })
+  findStudentGuardians(@Req() req: any, @Param('studentId') studentId: string) {
+    return this.service.findStudentGuardians(req.tenant.id, studentId);
+  }
 }

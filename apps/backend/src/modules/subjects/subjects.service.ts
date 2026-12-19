@@ -142,4 +142,11 @@ export class SubjectsService {
       relations: { student: true },
     });
   }
+
+  findStudentGuardians(tenantId: string, studentId: string) {
+    return this.guardianStudentsRepo.find({
+      where: { tenantId, studentId },
+      relations: { guardian: true },
+    });
+  }
 }

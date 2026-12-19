@@ -11,12 +11,15 @@ interface Assignment {
   subject: { id: string; name: string } | null;
 }
 
+interface Group { id: string; name: string }
+
 interface Room {
   id: string;
   name: string;
   capacity: number;
   currentOccupancy?: number;
   fixedGroup?: { id: string; name: string } | null;
+  groups?: { groupId: string; group: Group }[];
   assignments: Assignment[];
 }
 
@@ -53,10 +56,11 @@ export default function RoomsPage() {
   const [teachers, setTeachers] = useState<Teacher[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
+  const [groups, setGroups] = useState<Group[]>([]);
   const [checkins, setCheckins] = useState<ActiveCheckin[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({ name: '', capacity: 10 });
+  const [form, setForm] = useState<{ name: string; capacity: number; groupIds: string[] }>({ name: '', capacity: 10, groupIds: [] });
   const [error, setError] = useState('');
 
   // adicionar aluno na sala
@@ -68,7 +72,7 @@ export default function RoomsPage() {
 
   // edição de sala
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState({ name: '', capacity: 10 });
+  const [editForm, setEditForm] = useState<{ name: string; capacity: number; groupIds: string[] }>({ name: '', capacity: 10, groupIds: [] });
   const [editSaving, setEditSaving] = useState(false);
   const [editError, setEditError] = useState('');
 
@@ -82,6 +86,7 @@ export default function RoomsPage() {
   const [roomSchedules, setRoomSchedules] = useState<Schedule[]>([]);
   const [loadingSchedules, setLoadingSchedules] = useState(false);
   const [cellEdit, setCellEdit] = useState<{ dayOfWeek: number; shift: 'manhã' | 'tarde' | 'noite'; existing: Schedule | null } | null>(null);
+  const [cellDays, setCellDays] = useState<number[]>([]);
   const [cellSubject, setCellSubject] = useState('');
   const [cellTeachers, setCellTeachers] = useState<string[]>([]);
   const [cellSaving, setCellSaving] = useState(false);
@@ -100,6 +105,7 @@ export default function RoomsPage() {
       api.get<Teacher[]>('/auth/users?role=teacher').then(({ data }) => setTeachers(data)),
       api.get<Subject[]>('/subjects').then(({ data }) => setSubjects(data)),
       api.get<Student[]>('/auth/users?role=student').then(({ data }) => setStudents(data)),
+      api.get<Group[]>('/groups').then(({ data }) => setGroups(data)),
     ]).finally(() => setLoading(false));
 
     const interval = setInterval(() => { loadRooms(); loadCheckins(); }, 30_000);
@@ -110,9 +116,9 @@ export default function RoomsPage() {
     e.preventDefault();
     setError(''); setSaving(true);
     try {
-      await api.post('/rooms', { name: form.name, capacity: form.capacity });
+      await api.post('/rooms', { name: form.name, capacity: form.capacity, groupIds: form.groupIds });
       await loadRooms();
-      setForm({ name: '', capacity: 10 });
+      setForm({ name: '', capacity: 10, groupIds: [] });
     } catch (err: any) {
       setError(err.response?.data?.message ?? 'Erro ao criar sala');
     } finally { setSaving(false); }
@@ -125,7 +131,7 @@ export default function RoomsPage() {
 
   function startEdit(room: Room) {
     setEditingId(room.id);
-    setEditForm({ name: room.name, capacity: room.capacity });
+    setEditForm({ name: room.name, capacity: room.capacity, groupIds: (room.groups ?? []).map((g) => g.groupId) });
     setEditError('');
   }
 
@@ -133,7 +139,7 @@ export default function RoomsPage() {
     setEditError('');
     setEditSaving(true);
     try {
-      await api.patch(`/rooms/${id}`, { name: editForm.name, capacity: editForm.capacity });
+      await api.patch(`/rooms/${id}`, { name: editForm.name, capacity: editForm.capacity, groupIds: editForm.groupIds });
       await loadRooms();
       setEditingId(null);
     } catch (err: any) {
@@ -190,6 +196,7 @@ export default function RoomsPage() {
   async function openCellEdit(dayOfWeek: number, shift: 'manhã' | 'tarde' | 'noite') {
     const existing = roomSchedules.find((s) => s.dayOfWeek === dayOfWeek && s.shift === shift) ?? null;
     setCellEdit({ dayOfWeek, shift, existing });
+    setCellDays([dayOfWeek]);
     setCellTeachers(existing?.teachers.map((t) => t.teacher.id) ?? []);
     const subjectId = existing?.subject?.id ?? '';
     setCellSubject(subjectId);
@@ -208,7 +215,7 @@ export default function RoomsPage() {
     setCellSaving(true);
     try {
       await api.post(`/rooms/${scheduleRoom.id}/schedules`, {
-        dayOfWeek: cellEdit.dayOfWeek,
+        daysOfWeek: cellDays,
         shift: cellEdit.shift,
         subjectId: cellSubject || undefined,
         teacherIds: cellTeachers,
@@ -300,27 +307,55 @@ export default function RoomsPage() {
       {/* Criar sala */}
       <div className="rounded-2xl bg-white p-5 shadow-sm">
         <h2 className="mb-4 text-sm font-semibold text-gray-700">Nova sala</h2>
-        <form onSubmit={handleCreate} className="flex flex-wrap gap-3">
-          <input
-            required disabled={saving} value={form.name}
-            onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
-            placeholder="Ex.: Sala de Matemática"
-            className="flex-1 min-w-48 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 disabled:opacity-60"
-          />
-          <div className="flex items-center gap-2">
-            <label className="text-sm text-gray-500 whitespace-nowrap">Capacidade:</label>
+        <form onSubmit={handleCreate} className="space-y-3">
+          <div className="flex flex-wrap gap-3">
             <input
-              type="number" min={1} max={50} disabled={saving} value={form.capacity}
-              onChange={(e) => setForm((p) => ({ ...p, capacity: Number(e.target.value) }))}
-              className="w-20 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 disabled:opacity-60"
+              required disabled={saving} value={form.name}
+              onChange={(e) => setForm((p) => ({ ...p, name: e.target.value }))}
+              placeholder="Ex.: Sala de Matemática"
+              className="flex-1 min-w-48 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 disabled:opacity-60"
             />
+            <div className="flex items-center gap-2">
+              <label className="text-sm text-gray-500 whitespace-nowrap">Capacidade:</label>
+              <input
+                type="number" min={1} max={50} disabled={saving} value={form.capacity}
+                onChange={(e) => setForm((p) => ({ ...p, capacity: Number(e.target.value) }))}
+                className="w-20 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none focus:ring-1 focus:ring-brand-500 disabled:opacity-60"
+              />
+            </div>
+            <button
+              type="submit" disabled={saving}
+              className="flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-60"
+            >
+              {saving ? <><Spinner size="sm" className="text-white" /> Salvando...</> : 'Adicionar'}
+            </button>
           </div>
-          <button
-            type="submit" disabled={saving}
-            className="flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-60"
-          >
-            {saving ? <><Spinner size="sm" className="text-white" /> Salvando...</> : 'Adicionar'}
-          </button>
+          {groups.length > 0 && (
+            <div>
+              <label className="mb-1 block text-xs font-medium text-gray-500">
+                Turmas exclusivas desta sala (opcional — deixe vazio para não restringir)
+              </label>
+              <div className="flex flex-wrap gap-3">
+                {groups.map((g) => (
+                  <label key={g.id} className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={saving}
+                      checked={form.groupIds.includes(g.id)}
+                      onChange={(e) =>
+                        setForm((p) => ({
+                          ...p,
+                          groupIds: e.target.checked ? [...p.groupIds, g.id] : p.groupIds.filter((id) => id !== g.id),
+                        }))
+                      }
+                      className="accent-brand-600"
+                    />
+                    <span className="text-sm text-gray-700">{g.name}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
         </form>
         {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
       </div>
@@ -373,13 +408,38 @@ export default function RoomsPage() {
                           Cancelar
                         </button>
                       </div>
+                      {groups.length > 0 && (
+                        <div className="flex flex-wrap gap-3">
+                          {groups.map((g) => (
+                            <label key={g.id} className="flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                disabled={editSaving}
+                                checked={editForm.groupIds.includes(g.id)}
+                                onChange={(e) =>
+                                  setEditForm((p) => ({
+                                    ...p,
+                                    groupIds: e.target.checked ? [...p.groupIds, g.id] : p.groupIds.filter((id) => id !== g.id),
+                                  }))
+                                }
+                                className="accent-brand-600"
+                              />
+                              <span className="text-xs text-gray-700">{g.name}</span>
+                            </label>
+                          ))}
+                        </div>
+                      )}
                       {editError && <p className="text-xs text-red-600">{editError}</p>}
                     </div>
                   ) : (
                     <div className="flex items-center gap-4">
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-semibold text-gray-900">{r.name}</p>
-                        {r.fixedGroup && <p className="text-xs text-gray-400">Turma: {r.fixedGroup.name}</p>}
+                        {(r.groups?.length ?? 0) > 0 && (
+                          <p className="text-xs text-gray-400">
+                            Turma{r.groups!.length > 1 ? 's' : ''}: {r.groups!.map((g) => g.group.name).join(', ')}
+                          </p>
+                        )}
                       </div>
                       <div className="flex w-32 flex-col gap-1">
                         <div className="flex justify-between text-xs text-gray-500">
@@ -502,8 +562,31 @@ export default function RoomsPage() {
               {cellEdit && (
                 <div className="mt-4 rounded-xl border border-brand-200 bg-brand-50 p-4 space-y-3">
                   <p className="text-xs font-semibold text-brand-700">
-                    {DAY_LABELS[cellEdit.dayOfWeek]} — {SHIFT_LABELS[cellEdit.shift]}
+                    {SHIFT_LABELS[cellEdit.shift]}
                   </p>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-gray-600">
+                      Dias (mesma disciplina/professores para todos os dias marcados)
+                    </label>
+                    <div className="flex flex-wrap gap-3">
+                      {DAY_LABELS.map((label, dayOfWeek) => (
+                        <label key={dayOfWeek} className="flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={cellDays.includes(dayOfWeek)}
+                            onChange={(e) =>
+                              setCellDays((prev) =>
+                                e.target.checked ? [...prev, dayOfWeek] : prev.filter((d) => d !== dayOfWeek)
+                              )
+                            }
+                            className="accent-brand-600"
+                          />
+                          <span className="text-sm text-gray-700">{label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
 
                   <div className="flex flex-wrap gap-3">
                     <div className="flex-1 min-w-40">
@@ -534,23 +617,44 @@ export default function RoomsPage() {
                       <label className="mb-1 block text-xs font-medium text-gray-600">
                         Professores{cellSubject && subjectTeacherIds.size === 0 ? ' (nenhum vinculado a esta disciplina)' : ''}
                       </label>
-                      <div className="flex flex-wrap gap-2">
-                        {(cellSubject ? teachers.filter((t) => subjectTeacherIds.has(t.id)) : teachers).map((t) => (
-                          <label key={t.id} className="flex items-center gap-1.5 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={cellTeachers.includes(t.id)}
-                              onChange={(e) =>
-                                setCellTeachers((prev) =>
-                                  e.target.checked ? [...prev, t.id] : prev.filter((id) => id !== t.id)
-                                )
-                              }
-                              className="accent-brand-600"
-                            />
-                            <span className="text-sm text-gray-700">{t.name}</span>
-                          </label>
-                        ))}
-                      </div>
+                      {cellTeachers.length > 0 && (
+                        <div className="mb-2 flex flex-wrap gap-2">
+                          {cellTeachers.map((id) => {
+                            const t = teachers.find((x) => x.id === id);
+                            return (
+                              <span
+                                key={id}
+                                className="flex items-center gap-1.5 rounded-full bg-brand-100 px-3 py-1 text-xs font-medium text-brand-700"
+                              >
+                                {t?.name ?? id}
+                                <button
+                                  type="button"
+                                  onClick={() => setCellTeachers((prev) => prev.filter((x) => x !== id))}
+                                  className="text-brand-500 hover:text-brand-800"
+                                  aria-label={`Remover ${t?.name ?? ''}`}
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          if (id) setCellTeachers((prev) => [...prev, id]);
+                        }}
+                        className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-brand-500 focus:outline-none"
+                      >
+                        <option value="">+ Adicionar professor...</option>
+                        {(cellSubject ? teachers.filter((t) => subjectTeacherIds.has(t.id)) : teachers)
+                          .filter((t) => !cellTeachers.includes(t.id))
+                          .map((t) => (
+                            <option key={t.id} value={t.id}>{t.name}</option>
+                          ))}
+                      </select>
                     </div>
                   </div>
 
@@ -558,7 +662,7 @@ export default function RoomsPage() {
                     <div className="flex gap-2">
                       <button
                         onClick={handleSaveCell}
-                        disabled={cellSaving}
+                        disabled={cellSaving || cellDays.length === 0}
                         className="rounded-lg bg-brand-600 px-4 py-2 text-xs font-semibold text-white hover:bg-brand-700 disabled:opacity-60 flex items-center gap-1"
                       >
                         {cellSaving ? <Spinner size="sm" className="text-white" /> : null}

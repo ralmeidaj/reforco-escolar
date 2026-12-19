@@ -1,4 +1,4 @@
-import { IsString, IsInt, IsOptional, IsUUID, Min, MaxLength } from 'class-validator';
+import { IsString, IsInt, IsOptional, IsUUID, IsArray, Min, MaxLength } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
 export class UpdateRoomDto {
@@ -14,8 +14,9 @@ export class UpdateRoomDto {
   @Min(1)
   capacity?: number;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ description: 'Turmas vinculadas a esta sala (substitui a lista atual)', type: [String] })
   @IsOptional()
-  @IsUUID()
-  fixedGroupId?: string;
+  @IsArray()
+  @IsUUID('4', { each: true })
+  groupIds?: string[];
 }

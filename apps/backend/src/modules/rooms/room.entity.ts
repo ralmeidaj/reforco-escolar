@@ -11,6 +11,7 @@ import {
 import { Tenant } from '../tenants/tenant.entity';
 import { Group } from '../groups/group.entity';
 import { RoomAssignment } from './room-assignment.entity';
+import { RoomGroup } from './room-group.entity';
 
 @Entity('rooms')
 export class Room {
@@ -39,6 +40,9 @@ export class Room {
 
   @OneToMany(() => RoomAssignment, (a) => a.room, { cascade: true })
   assignments: RoomAssignment[];
+
+  @OneToMany(() => RoomGroup, (g) => g.room, { cascade: true })
+  groups: RoomGroup[];
 
   @CreateDateColumn()
   createdAt: Date;

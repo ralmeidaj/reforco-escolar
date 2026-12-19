@@ -188,17 +188,33 @@ describe('School Task Captures & Student Grades E2E', () => {
       expect(list).toHaveLength(1);
     });
 
-    it('aluno não pode registrar nota (403)', async () => {
-      const slug = 'grades-forbidden';
+    it('aluno registra a própria nota direto (sem confirmação do professor)', async () => {
+      const slug = 'grades-student-self';
       const { adminToken, studentToken, studentId } = await setup(slug);
       const subjectId = await enrollInSubject(slug, adminToken, studentId, 'Português');
 
-      await request(app.getHttpServer())
+      const { body: otherStudent } = await request(app.getHttpServer())
+        .post('/auth/signup')
+        .set('X-Tenant-Slug', slug)
+        .send({ name: 'Outro Aluno', email: 'outro@test.com', password: 'senha1234', role: 'student' })
+        .expect(201);
+
+      const { body: grade } = await request(app.getHttpServer())
         .post('/progress/grades')
         .set('Authorization', `Bearer ${studentToken}`)
         .set('X-Tenant-Slug', slug)
-        .send({ studentId, subjectId, unidade: '1', value: 9.5 })
-        .expect(403);
+        .send({ studentId: otherStudent.user.id, subjectId, unidade: '1', value: 9.5 })
+        .expect(201);
+
+      expect(grade.studentId).toBe(studentId);
+
+      const { body: list } = await request(app.getHttpServer())
+        .get(`/progress/grades/student/${studentId}`)
+        .set('Authorization', `Bearer ${adminToken}`)
+        .set('X-Tenant-Slug', slug)
+        .expect(200);
+
+      expect(list).toHaveLength(1);
     });
 
     it('admin exclui nota', async () => {

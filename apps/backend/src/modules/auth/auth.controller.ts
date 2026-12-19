@@ -31,6 +31,7 @@ import { SendInviteDto } from './dto/send-invite.dto';
 import { AcceptInviteDto } from './dto/accept-invite.dto';
 import { CreateUserDirectDto } from './dto/create-user-direct.dto';
 import { UpdateUserProfileDto } from './dto/update-user-profile.dto';
+import { AdminSetPasswordDto } from './dto/admin-set-password.dto';
 import { Public } from '../../common/decorators/public.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 
@@ -199,6 +200,17 @@ export class AuthController {
   }
 
   @ApiBearerAuth()
+  @Roles('tenant_admin')
+  @Patch('users/:id/password')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Redefinir a senha de um usuário do tenant (admin, sem exigir a senha atual)' })
+  @ApiParam({ name: 'id', type: 'string' })
+  @ApiResponse({ status: 204, description: 'Senha redefinida' })
+  async adminSetPassword(@Req() req: any, @Param('id') id: string, @Body() dto: AdminSetPasswordDto) {
+    await this.authService.adminSetPassword(req.tenant.id, id, dto.newPassword);
+  }
+
+  @ApiBearerAuth()
   @Roles('tenant_admin', 'teacher')
   @Get('users')
   @ApiOperation({ summary: 'Listar usuários do tenant por role' })
@@ -236,7 +248,7 @@ export class AuthController {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
-      maxAge: 15 * 60 * 1000,
+      maxAge: 20 * 60 * 1000,
     });
   }
 }

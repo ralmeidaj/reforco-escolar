@@ -8,9 +8,11 @@ import { RoomAssignment } from './room-assignment.entity';
 import { RoomCheckin } from './room-checkin.entity';
 import { RoomSchedule } from './room-schedule.entity';
 import { RoomScheduleTeacher } from './room-schedule-teacher.entity';
+import { RoomGroup } from './room-group.entity';
 import { User } from '../auth/user.entity';
 import { Session } from '../scheduling/session.entity';
 import { Attendance } from '../attendance/attendance.entity';
+import { StudentEnrollment } from '../subjects/student-enrollment.entity';
 
 const makeQb = () => ({
   select: jest.fn().mockReturnThis(),
@@ -40,12 +42,14 @@ describe('RoomsService', () => {
   let service: RoomsService;
   let roomsRepo: ReturnType<typeof makeRepo>;
   let checkinsRepo: ReturnType<typeof makeRepo>;
+  let enrollmentsRepo: ReturnType<typeof makeRepo>;
 
   const TENANT = 'tenant-1';
 
   beforeEach(async () => {
     roomsRepo = makeRepo();
     checkinsRepo = makeRepo();
+    enrollmentsRepo = makeRepo();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -55,9 +59,11 @@ describe('RoomsService', () => {
         { provide: getRepositoryToken(RoomCheckin),         useValue: checkinsRepo },
         { provide: getRepositoryToken(RoomSchedule),        useValue: makeRepo() },
         { provide: getRepositoryToken(RoomScheduleTeacher), useValue: makeRepo() },
+        { provide: getRepositoryToken(RoomGroup),           useValue: makeRepo() },
         { provide: getRepositoryToken(User),                useValue: makeRepo() },
         { provide: getRepositoryToken(Session),             useValue: makeRepo() },
         { provide: getRepositoryToken(Attendance),          useValue: makeRepo() },
+        { provide: getRepositoryToken(StudentEnrollment),   useValue: enrollmentsRepo },
       ],
     }).compile();
 
@@ -73,7 +79,7 @@ describe('RoomsService', () => {
       expect(roomsRepo.find).toHaveBeenCalledWith({
         where: { tenantId: TENANT },
         order: { name: 'ASC' },
-        relations: { fixedGroup: true, assignments: { teacher: true, subject: true } },
+        relations: { fixedGroup: true, assignments: { teacher: true, subject: true }, groups: { group: true } },
       });
     });
   });
@@ -185,6 +191,46 @@ describe('RoomsService', () => {
       );
       expect(checkinsRepo.save).toHaveBeenCalledTimes(1);
       expect(result.room).toEqual({ id: 'r1', name: 'Sala 01', capacity: 5 });
+    });
+
+    it('lança BadRequestException se o aluno não pertence a nenhuma turma vinculada à sala', async () => {
+      roomsRepo.findOne.mockResolvedValue({
+        id: 'r1', tenantId: TENANT, capacity: 5, assignments: [],
+        groups: [{ groupId: 'turma-A' }],
+      });
+      enrollmentsRepo.count.mockResolvedValue(0);
+
+      await expect(service.checkin(TENANT, 'aluno-1', 'r1')).rejects.toThrow(BadRequestException);
+      expect(checkinsRepo.save).not.toHaveBeenCalled();
+    });
+
+    it('permite check-in se o aluno pertence a uma das turmas vinculadas à sala', async () => {
+      roomsRepo.findOne.mockResolvedValue({
+        id: 'r1', tenantId: TENANT, name: 'Sala 01', capacity: 5, assignments: [],
+        groups: [{ groupId: 'turma-A' }],
+      });
+      enrollmentsRepo.count.mockResolvedValue(1);
+      checkinsRepo.update.mockResolvedValue({ affected: 0 });
+      checkinsRepo.count.mockResolvedValue(0);
+      checkinsRepo.save.mockResolvedValue({ id: 'checkin-1', tenantId: TENANT, roomId: 'r1', studentId: 'aluno-1' });
+
+      const result = await service.checkin(TENANT, 'aluno-1', 'r1');
+
+      expect(result.room).toEqual({ id: 'r1', name: 'Sala 01', capacity: 5 });
+    });
+
+    it('não impõe restrição de turma quando a sala não tem turma vinculada', async () => {
+      roomsRepo.findOne.mockResolvedValue({
+        id: 'r1', tenantId: TENANT, name: 'Sala 01', capacity: 5, assignments: [], groups: [],
+      });
+      checkinsRepo.update.mockResolvedValue({ affected: 0 });
+      checkinsRepo.count.mockResolvedValue(0);
+      checkinsRepo.save.mockResolvedValue({ id: 'checkin-1', tenantId: TENANT, roomId: 'r1', studentId: 'aluno-1' });
+
+      await service.checkin(TENANT, 'aluno-1', 'r1');
+
+      expect(enrollmentsRepo.count).not.toHaveBeenCalled();
+      expect(checkinsRepo.save).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -49,6 +49,20 @@ services:
       start_period: 60s
       retries: 3
 
+  backup:
+    build:
+      context: ./infra/backup
+    container_name: reforcos_backup
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DB_HOST: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Dump diário do Postgres (03h UTC) enviado para o Cloudflare R2 (prefixo backups/),
+    # com expurgo automático de backups com mais de BACKUP_RETENTION_DAYS (padrão 30)
+
 volumes:
   postgres_data:
   redis_data:

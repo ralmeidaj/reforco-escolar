@@ -1,20 +1,25 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { StudentProgress } from './student-progress.entity';
 import { StudentGrade } from './student-grade.entity';
+import { StudentAnnualReport } from './student-annual-report.entity';
 import { StudentEnrollment } from '../subjects/student-enrollment.entity';
 import { Subject } from '../subjects/subject.entity';
+import { GuardianStudent } from '../subjects/guardian-student.entity';
 import { UpdateProgressDto } from './dto/update-progress.dto';
 import { CreateStudentGradeDto } from './dto/create-student-grade.dto';
+import { CreateAnnualReportDto } from './dto/create-annual-report.dto';
 
 @Injectable()
 export class ProgressService {
   constructor(
     @InjectRepository(StudentProgress) private readonly progressRepo: Repository<StudentProgress>,
     @InjectRepository(StudentGrade) private readonly gradeRepo: Repository<StudentGrade>,
+    @InjectRepository(StudentAnnualReport) private readonly annualReportRepo: Repository<StudentAnnualReport>,
     @InjectRepository(StudentEnrollment) private readonly enrollmentRepo: Repository<StudentEnrollment>,
     @InjectRepository(Subject) private readonly subjectRepo: Repository<Subject>,
+    @InjectRepository(GuardianStudent) private readonly guardianStudentRepo: Repository<GuardianStudent>,
   ) {}
 
   async upsert(tenantId: string, dto: UpdateProgressDto): Promise<StudentProgress> {
@@ -46,9 +51,23 @@ export class ProgressService {
 
   // ── Notas da escola regular ──────────────────────────────────────────────────
 
-  async createGrade(tenantId: string, recordedBy: string, dto: CreateStudentGradeDto): Promise<StudentGrade> {
+  async createGrade(
+    tenantId: string,
+    recordedBy: string,
+    dto: CreateStudentGradeDto,
+    recordedByRole?: string,
+  ): Promise<StudentGrade> {
+    const studentId = recordedByRole === 'student' ? recordedBy : dto.studentId;
+
+    if (recordedByRole === 'guardian') {
+      const link = await this.guardianStudentRepo.findOne({
+        where: { tenantId, guardianId: recordedBy, studentId },
+      });
+      if (!link) throw new ForbiddenException('Aluno não está vinculado a este responsável');
+    }
+
     const enrolled = await this.enrollmentRepo.findOne({
-      where: { tenantId, studentId: dto.studentId, subjectId: dto.subjectId },
+      where: { tenantId, studentId, subjectId: dto.subjectId },
     });
     if (!enrolled) throw new BadRequestException('Aluno não está matriculado nesta disciplina');
 
@@ -57,7 +76,7 @@ export class ProgressService {
 
     const grade = this.gradeRepo.create({
       tenantId,
-      studentId: dto.studentId,
+      studentId,
       recordedBy,
       subject: subject.name,
       subjectId: dto.subjectId,
@@ -75,5 +94,32 @@ export class ProgressService {
     const grade = await this.gradeRepo.findOne({ where: { tenantId, id } });
     if (!grade) throw new NotFoundException('Nota não encontrada');
     await this.gradeRepo.remove(grade);
+  }
+
+  // ── Relatório anual de desempenho ────────────────────────────────────────────
+
+  async createAnnualReport(tenantId: string, authorId: string, dto: CreateAnnualReportDto): Promise<StudentAnnualReport> {
+    const report = this.annualReportRepo.create({
+      tenantId,
+      studentId: dto.studentId,
+      authorId,
+      year: dto.year,
+      content: dto.content,
+    });
+    return this.annualReportRepo.save(report);
+  }
+
+  async findAnnualReportsByStudent(tenantId: string, studentId: string): Promise<StudentAnnualReport[]> {
+    return this.annualReportRepo.find({
+      where: { tenantId, studentId },
+      relations: { author: true },
+      order: { createdAt: 'DESC' },
+    });
+  }
+
+  async deleteAnnualReport(tenantId: string, id: string): Promise<void> {
+    const report = await this.annualReportRepo.findOne({ where: { tenantId, id } });
+    if (!report) throw new NotFoundException('Relatório não encontrado');
+    await this.annualReportRepo.remove(report);
   }
 }

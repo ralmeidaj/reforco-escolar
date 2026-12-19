@@ -238,4 +238,19 @@ describe('SubjectsService', () => {
       await expect(service.unlinkGuardianStudent(TENANT, 'nao-existe')).rejects.toThrow(NotFoundException);
     });
   });
+
+  describe('findStudentGuardians', () => {
+    it('retorna os responsáveis vinculados a um aluno', async () => {
+      const links = [{ id: 'gs1', tenantId: TENANT, studentId: 'aluno-1', guardian: { id: 'g1', name: 'Maria' } }];
+      guardianStudentsRepo.find.mockResolvedValue(links);
+
+      const result = await service.findStudentGuardians(TENANT, 'aluno-1');
+
+      expect(result).toEqual(links);
+      expect(guardianStudentsRepo.find).toHaveBeenCalledWith({
+        where: { tenantId: TENANT, studentId: 'aluno-1' },
+        relations: { guardian: true },
+      });
+    });
+  });
 });

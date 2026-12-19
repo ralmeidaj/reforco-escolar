@@ -1,15 +1,17 @@
 import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Between, ILike, IsNull, Repository } from 'typeorm';
+import { Between, ILike, In, IsNull, Repository } from 'typeorm';
 import { Room } from './room.entity';
 import { RoomAssignment } from './room-assignment.entity';
 import { RoomCheckin } from './room-checkin.entity';
 import { RoomSchedule } from './room-schedule.entity';
 import { RoomScheduleTeacher } from './room-schedule-teacher.entity';
+import { RoomGroup } from './room-group.entity';
 import { User } from '../auth/user.entity';
 import { Session } from '../scheduling/session.entity';
 import { Attendance } from '../attendance/attendance.entity';
+import { StudentEnrollment } from '../subjects/student-enrollment.entity';
 import { CreateRoomDto } from './dto/create-room.dto';
 import { UpdateRoomDto } from './dto/update-room.dto';
 import { CreateRoomAssignmentDto } from './dto/create-room-assignment.dto';
@@ -29,19 +31,23 @@ export class RoomsService {
     private schedulesRepo: Repository<RoomSchedule>,
     @InjectRepository(RoomScheduleTeacher)
     private scheduleTeachersRepo: Repository<RoomScheduleTeacher>,
+    @InjectRepository(RoomGroup)
+    private roomGroupsRepo: Repository<RoomGroup>,
     @InjectRepository(User)
     private usersRepo: Repository<User>,
     @InjectRepository(Session)
     private sessionsRepo: Repository<Session>,
     @InjectRepository(Attendance)
     private attendancesRepo: Repository<Attendance>,
+    @InjectRepository(StudentEnrollment)
+    private enrollmentsRepo: Repository<StudentEnrollment>,
   ) {}
 
   findAll(tenantId: string) {
     return this.roomsRepo.find({
       where: { tenantId },
       order: { name: 'ASC' },
-      relations: { fixedGroup: true, assignments: { teacher: true, subject: true } },
+      relations: { fixedGroup: true, assignments: { teacher: true, subject: true }, groups: { group: true } },
     });
   }
 
@@ -53,7 +59,7 @@ export class RoomsService {
   async findOne(tenantId: string, id: string) {
     const room = await this.roomsRepo.findOne({
       where: { tenantId, id },
-      relations: { fixedGroup: true, assignments: { teacher: true, subject: true } },
+      relations: { fixedGroup: true, assignments: { teacher: true, subject: true }, groups: { group: true } },
     });
     if (!room) throw new NotFoundException('Sala não encontrada');
     return room;
@@ -61,14 +67,24 @@ export class RoomsService {
 
   async create(tenantId: string, dto: CreateRoomDto) {
     const room = this.roomsRepo.create({ name: dto.name, capacity: dto.capacity, tenantId });
-    return this.roomsRepo.save(room);
+    const saved = await this.roomsRepo.save(room);
+    if (dto.groupIds?.length) await this.syncRoomGroups(tenantId, saved.id, dto.groupIds);
+    return saved;
   }
 
   async update(tenantId: string, id: string, dto: UpdateRoomDto) {
     const room = await this.findOne(tenantId, id);
     if (dto.name !== undefined) room.name = dto.name;
     if (dto.capacity !== undefined) room.capacity = dto.capacity;
+    if (dto.groupIds !== undefined) await this.syncRoomGroups(tenantId, id, dto.groupIds);
     return this.roomsRepo.save(room);
+  }
+
+  private async syncRoomGroups(tenantId: string, roomId: string, groupIds: string[]) {
+    await this.roomGroupsRepo.delete({ tenantId, roomId });
+    if (!groupIds.length) return;
+    const rows = groupIds.map((groupId) => this.roomGroupsRepo.create({ tenantId, roomId, groupId }));
+    await this.roomGroupsRepo.save(rows);
   }
 
   async remove(tenantId: string, id: string) {
@@ -197,6 +213,16 @@ export class RoomsService {
   async checkin(tenantId: string, studentId: string, roomId: string) {
     const room = await this.findOne(tenantId, roomId);
 
+    if (room.groups?.length) {
+      const allowedGroupIds = room.groups.map((g) => g.groupId);
+      const enrollmentCount = await this.enrollmentsRepo.count({
+        where: { tenantId, studentId, groupId: In(allowedGroupIds) },
+      });
+      if (enrollmentCount === 0) {
+        throw new BadRequestException('Esta sala é exclusiva de outra turma');
+      }
+    }
+
     // auto-checkout de sala anterior
     await this.checkinsRepo.update(
       { tenantId, studentId, checkoutAt: IsNull() },
@@ -218,7 +244,11 @@ export class RoomsService {
 
     // distribui para o professor com menos alunos ativos
     if (room.assignments?.length) {
-      this.createWalkInSession(tenantId, studentId, room).catch(() => {});
+      this.createWalkInSession(tenantId, studentId, room).catch((err) => {
+        this.logger.error(
+          `Falha ao criar sessão/presença de check-in (tenant ${tenantId}, aluno ${studentId}, sala ${roomId}): ${err?.message ?? err}`,
+        );
+      });
     }
 
     return { ...saved, room: { id: room.id, name: room.name, capacity: room.capacity } };
@@ -406,7 +436,7 @@ export class RoomsService {
 
     if (session) {
       session.teacherId = assignment.teacherId;
-      session.subjectId = assignment.subjectId as string;
+      session.subjectId = assignment.subjectId;
       await this.sessionsRepo.save(session);
     }
 
@@ -459,30 +489,36 @@ export class RoomsService {
     const room = await this.roomsRepo.findOne({ where: { tenantId, id: roomId } });
     if (!room) throw new NotFoundException('Sala não encontrada');
 
-    // remove slot existente para o mesmo dia+turno (se houver) e recria
-    const existing = await this.schedulesRepo.findOne({
-      where: { tenantId, roomId, dayOfWeek: dto.dayOfWeek, shift: dto.shift as any },
-    });
-    if (existing) await this.schedulesRepo.remove(existing);
+    const savedIds: string[] = [];
 
-    const schedule = this.schedulesRepo.create({
-      tenantId,
-      roomId,
-      dayOfWeek: dto.dayOfWeek,
-      shift: dto.shift as any,
-      subjectId: dto.subjectId ?? null,
-    });
-    const saved = await this.schedulesRepo.save(schedule);
+    for (const dayOfWeek of dto.daysOfWeek) {
+      // remove slot existente para o mesmo dia+turno (se houver) e recria
+      const existing = await this.schedulesRepo.findOne({
+        where: { tenantId, roomId, dayOfWeek, shift: dto.shift as any },
+      });
+      if (existing) await this.schedulesRepo.remove(existing);
 
-    if (dto.teacherIds.length > 0) {
-      const teachers = dto.teacherIds.map((teacherId) =>
-        this.scheduleTeachersRepo.create({ scheduleId: saved.id, teacherId }),
-      );
-      await this.scheduleTeachersRepo.save(teachers);
+      const schedule = this.schedulesRepo.create({
+        tenantId,
+        roomId,
+        dayOfWeek,
+        shift: dto.shift as any,
+        subjectId: dto.subjectId ?? null,
+      });
+      const saved = await this.schedulesRepo.save(schedule);
+
+      if (dto.teacherIds.length > 0) {
+        const teachers = dto.teacherIds.map((teacherId) =>
+          this.scheduleTeachersRepo.create({ scheduleId: saved.id, teacherId }),
+        );
+        await this.scheduleTeachersRepo.save(teachers);
+      }
+
+      savedIds.push(saved.id);
     }
 
-    return this.schedulesRepo.findOne({
-      where: { id: saved.id },
+    return this.schedulesRepo.find({
+      where: savedIds.map((id) => ({ id })),
       relations: { subject: true, teachers: { teacher: true } },
     });
   }

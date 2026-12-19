@@ -29,6 +29,7 @@ const adminNav: NavItem[] = [
   { href: '/admin/enrollments',  label: 'Matrículas',    icon: UserPlus },
   { href: '/admin/partner-teachers', label: 'Professores Parceiros', icon: UserCog },
   { href: '/admin/school-grades', label: 'Notas da escola', icon: Award },
+  { href: '/admin/annual-reports', label: 'Relatório Anual', icon: FileText },
   { href: '/admin/student-agenda', label: 'Agenda do Aluno', icon: History },
   { section: true,               label: 'Operacional' },
   { href: '/admin/schedule',     label: 'Agendamento',   icon: Calendar },
@@ -50,6 +51,7 @@ const teacherNav: NavItem[] = [
   { href: '/teacher/notes',        label: 'Notas de aula', icon: FileText },
   { href: '/teacher/student-agenda', label: 'Agenda do Aluno', icon: History },
   { href: '/teacher/school-grades', label: 'Notas da escola', icon: Award },
+  { href: '/teacher/annual-reports', label: 'Relatório Anual', icon: BookOpen },
   { href: '/teacher/students',     label: 'Alunos',        icon: Users },
   { href: '/teacher/chat',         label: 'Chat',          icon: MessageCircle },
   { href: '/teacher/ai',           label: 'IA Pedagógica', icon: Brain },
@@ -116,6 +118,25 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       .catch(() => {})
       .finally(() => setMeLoaded(true));
   }, []);
+
+  useEffect(() => {
+    if (!me) return;
+    const items = navByRole[me.role] ?? studentNav;
+    const sections = items.filter((i) => i.section).map((i) => i.label);
+    if (sections.length === 0) return;
+    let candidateSection: string | undefined;
+    let activeSection: string | undefined;
+    for (const item of items) {
+      if (item.section) { candidateSection = item.label; continue; }
+      if (item.href && !item.external && (pathname === item.href || pathname.startsWith(`${item.href}/`))) {
+        activeSection = candidateSection;
+        break;
+      }
+    }
+    // só roda na primeira vez que o role é resolvido — não deve reagir a navegação depois (toggle manual do usuário prevalece)
+    setCollapsedSections(new Set(sections.filter((s) => s !== activeSection)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [me]);
 
   useEffect(() => {
     setSidebarOpen(false);
